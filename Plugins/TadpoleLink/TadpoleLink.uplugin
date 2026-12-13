@@ -1,7 +1,7 @@
 {
   "FileVersion": 3,
-  "Version": 4,
-  "VersionName": "0.3.1-alpha",
+  "Version": 5,
+  "VersionName": "0.3.2",
   "FriendlyName": "Tadpole Link",
   "Description": "Independent monitoring station and Tadpole camera upgrade",
   "Category": "Modding",

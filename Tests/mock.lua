@@ -38,6 +38,7 @@ local function ui(kind)
     local w=obj({kind=kind,children={},Font={},Brush={}})
     function w:GetParent() return self.parent end
     function w:SetVisibility(v) self.vis=v end
+    function w:SetRenderOpacity(value) self.opacity=value end
     function w:RemoveFromParent()
         if self.parent then self.parent.children[self.id]=nil end
         self.parent=nil
@@ -90,6 +91,13 @@ function system.ActivePings:ForEach(fn)
 end
 local pingLib=obj({GetPingSystemComponent=function(_,w) assert(w==world);return system end})
 local clock=obj({night=false,queries=0})
+local gameplay=obj({seconds=42.125,calls=0})
+function gameplay:GetRealTimeSeconds(context)
+    assert(context==pc)
+    self.calls=self.calls+1
+    if self.unavailable then error("Missing real-time binding") end
+    return self.seconds
+end
 function clock:IsNight(context)
     assert(context==pc)
     self.queries=self.queries+1
@@ -98,6 +106,7 @@ function clock:IsNight(context)
 end
 function FName(value) return value end
 function StaticFindObject(path)
+    if path=="/Script/Engine.Default__GameplayStatics" then return gameplay end
     if path=="/Script/UWETimeOfDay.Default__UWETimeOfDayStatics" then return clock end
     if path=="/Script/UWEPingSystem.Default__UWEPingSystemStatics" then return pingLib end
     if path=="/TadpoleLink/DA_TC_Camera_Item.DA_TC_Camera_Item" then return cameraItem end
@@ -306,12 +315,21 @@ local function contains(v)
     end
     return false
 end
-local function display()
+local function display(legacy)
     local w=ui("UserWidget")
     for _,n in ipairs({"TCHeading","TCHint","TCFeed","TCRow1","TCRow2","TCRow3","TCRow4","TCRow5"}) do
         w[n]=ui(n=="TCFeed" and "Image" or "TextBlock")
         w[n].vis=1
         w:AddChildToCanvas(w[n])
+    end
+    if not legacy then
+        for _,name in ipairs({"TCLens","TCRec","TCRecordingLight"}) do
+            local image=ui("Image")
+            image.vis=1
+            image.Brush.ResourceObject=name
+            w[name]=image
+            w:AddChildToCanvas(image)
+        end
     end
     local c=obj({widget=w,updates=0,visible=false,ticking=false,redraw=0.1})
     function c:GetRedrawTime() return self.redraw end
@@ -321,6 +339,11 @@ local function display()
     function c:SetComponentTickEnabled(value) self.ticking=value end
     function c:RequestRenderUpdate()
         assert(self.visible)
+        if w.TCRecordingLight then
+            assert(w.TCLens.vis==w.TCFeed.vis and w.TCRec.vis==w.TCFeed.vis)
+            assert(w.TCRecordingLight.vis==w.TCFeed.vis)
+            self.drawnOpacity=w.TCRecordingLight.opacity
+        end
         self.ticking=true
         self.updates=self.updates+1
     end
@@ -360,7 +383,14 @@ local d,ordinary,wrongWorld=desk(),desk(world,"BP_Desk_C"),desk(obj())
 local function standby(desk)
     assert(not desk.TCDisplay.visible and not desk.TCDisplay.ticking)
     assert(desk.TCDisplay.redraw==0.1)
-    for _,w in pairs(desk.TCDisplay.widget.children) do assert(w.vis==1 and not w.Brush.ResourceObject) end
+    local widget=desk.TCDisplay.widget
+    for _,w in pairs(widget.children) do assert(w.vis==1) end
+    assert(not widget.TCFeed.Brush.ResourceObject)
+    if widget.TCRecordingLight then
+        assert(widget.TCLens.Brush.ResourceObject=="TCLens")
+        assert(widget.TCRec.Brush.ResourceObject=="TCRec")
+        assert(widget.TCRecordingLight.Brush.ResourceObject=="TCRecordingLight")
+    end
 end
 local one,two,other=ship(15250),ship(62210),ship(800)
 one.UpgradeInventoryComponent.equipped=true
@@ -387,18 +417,33 @@ press();assert(contains("no longer available") and aliveActors==0)
 boats={one,two,other}
 press();press("N");press()
 assert(contains("placeholder text") and d.TCDisplay.widget.TCFeed.vis==1)
+assert(d.TCDisplay.widget.TCRecordingLight.vis==1 and gameplay.calls==0)
 tick()
 assert(lastCap.hidden==ordered[2] and aliveActors==1 and contains("Ctrl+M"))
 assert(next(panel.children)==nil and d.TCDisplay.widget.TCFeed.Brush.ResourceObject==lastTarget)
 assert(d.TCDisplay.widget.TCFeed.vis==3 and d.TCDisplay.updates>0)
-advance(6);assert(aliveActors==1 and #jobs==1)
+assert(d.TCDisplay.drawnOpacity==1)
+local start=gameplay.seconds
+local samples={{0.45,1},{0.50,0.5},{0.55,0},{1,0},{2,0},{2.9,0},{2.95,0.5},{3,1},{3.5,0.5},{5,0},{6.2,1}}
+for _,sample in ipairs(samples) do
+    gameplay.seconds=start+sample[1]
+    tick()
+    local w=d.TCDisplay.widget
+    assert(math.abs(d.TCDisplay.drawnOpacity-sample[2])<0.00001)
+    assert(w.TCLens.vis==3 and w.TCRec.vis==3 and w.TCRecordingLight.vis==3)
+    assert(not w.TCLens.opacity and not w.TCRec.opacity and w.TCFeed.Brush.ResourceObject==lastTarget)
+end
+assert(gameplay.calls==1+#samples and aliveActors==1 and #jobs==1)
 local second=desk()
 second.cm=105
 desks={d,second}
 press("N");assert(aliveActors==0 and contains("1 OF 2"))
+assert(d.TCDisplay.widget.TCLens.vis==1 and d.TCDisplay.widget.TCRecordingLight.vis==1)
 standby(second)
 desks={d}
+gameplay.seconds=start+7.75
 press();tick();assert(lastCap.hidden==ordered[1])
+assert(d.TCDisplay.drawnOpacity==1)
 ordered[1].cm=73700
 advance(5);assert(contains("737 m") and aliveActors==1)
 ordered[1].UpgradeInventoryComponent.equipped=false
@@ -413,8 +458,16 @@ press();loadMap();noLeaks()
 press();press();loadMap();noLeaks()
 standby(d)
 local old=d.TCDisplay
-press();d.TCDisplay=display();press();noLeaks();standby(d)
-press();press();advance(2);d.TCDisplay=old;tick();noLeaks();standby(d)
+press();d.TCDisplay=display(true);press();noLeaks();standby(d)
+press();press();advance(2)
+assert(aliveActors==1 and d.TCDisplay.widget.TCFeed.Brush.ResourceObject==lastTarget)
+d.TCDisplay=old;tick();noLeaks();standby(d)
+gameplay.unavailable=true
+press();press();tick();tick()
+assert(aliveActors==1 and d.TCDisplay.drawnOpacity==1 and d.TCDisplay.widget.TCFeed.vis==3)
+gameplay.unavailable=false
+press();noLeaks();standby(d)
+print("PASS | live-only CameraFX, three-second real-time blink, image brushes, clock fallback and legacy display")
 for _,fault in ipairs({"image","capture","allocate","component"}) do
     failAt=fault;press();press();advance(8);noLeaks();standby(d)
 end

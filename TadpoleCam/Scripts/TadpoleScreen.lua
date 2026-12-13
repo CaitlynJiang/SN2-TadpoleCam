@@ -3,9 +3,37 @@
 return function(valid,same)
     local M={}
     local hidden,shown=1,3
+    local blinkPeriod=3 -- seconds, independent of tc_interval
     local function label(w,value)
         if value then w:SetText(FText(value)) end
         w:SetVisibility(value and shown or hidden)
+    end
+    -- Older monitor assets have only TCFeed. Leave their live path intact.
+    -- The three optional brushes always belong to the widget blueprint.
+    local function overlays(w,visibility)
+        local lens,rec,light=w.TCLens,w.TCRec,w.TCRecordingLight
+        if valid(lens) then lens:SetVisibility(visibility) end
+        if valid(rec) then rec:SetVisibility(visibility) end
+        if valid(light) then
+            light:SetVisibility(visibility)
+            return light
+        end
+    end
+    local function blink(s)
+        -- Sample elapsed real time on capture. Neither a dropped frame nor
+        -- a tc_interval change should stretch the pulse.
+        if not s.fxClock then s.fxClock=StaticFindObject("/Script/Engine.Default__GameplayStatics") end
+        local now=s.fxClock:GetRealTimeSeconds(s.pc)
+        s.fxStart=s.fxStart or now
+        local phase=(now-s.fxStart)%blinkPeriod
+        local opacity=1
+        if phase>blinkPeriod-0.10 then opacity=1-(blinkPeriod-phase)*10
+        elseif phase>=0.55 then opacity=0
+        elseif phase>0.45 then opacity=(0.55-phase)*10 end
+        if opacity~=s.fxOpacity then
+            s.fxLight:SetRenderOpacity(opacity)
+            s.fxOpacity=opacity
+        end
     end
     function M.attached(s)
         return valid(s.desk) and not s.desk:IsActorBeingDestroyed()
@@ -31,6 +59,7 @@ return function(valid,same)
             pcall(function() s.feed:SetBrushResourceObject(nil) end)
         end
         if valid(w) then
+            pcall(overlays,w,hidden)
             for _,k in ipairs({"TCHeading","TCHint","TCRow1","TCRow2","TCRow3","TCRow4","TCRow5"}) do
                 pcall(function() label(w[k],nil) end)
             end
@@ -53,6 +82,7 @@ return function(valid,same)
         assert(valid(s.feed),"Missing TCFeed")
         local ok,err=pcall(function()
             s.feed:SetVisibility(hidden)
+            pcall(overlays,w,hidden)
             label(w.TCHeading,heading)
             label(w.TCHint,hint)
             for i=1,5 do label(w["TCRow"..i],lines[i] and lines[i].text) end
@@ -81,6 +111,13 @@ return function(valid,same)
             assert(same(s.feed.Brush.ResourceObject,s.rt),"TCFeed binding failed")
             s.feed:SetVisibility(shown)
             label(s.monitor.TCHint,"LIVE     Ctrl+M")
+            local ok,light=pcall(overlays,s.monitor,shown)
+            if ok then s.fxLight=light end
+        end
+        if s.fxLight and not pcall(blink,s) then
+            -- A missing time or opacity binding should not stop the feed.
+            pcall(function() s.fxLight:SetRenderOpacity(1) end)
+            s.fxLight=nil
         end
         s.display:RequestRenderUpdate()
     end
