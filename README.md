@@ -2,33 +2,32 @@
 
 Watch a teammate's Tadpole from a camera on the bow in Subnautica 2.
 
-**Prototype 0.1.1** · UE4SS 4.0.0
+**Test build 0.3.2** · Windows · UE4SS 4.0.0
 
-The viewer's computer draws a 512 × 288 picture in the corner of the HUD, up to 10 times per second. The driver can play as usual. No video is sent over the network.
+Build a base monitor and install a camera in a Tadpole upgrade slot. Each viewer renders one 512 × 288 feed locally. The REC light blinks every three seconds. No video is recorded or transmitted.
 
-Both the host and a guest could watch in a two-player test at distances up to about 200 m. Longer distances are untested. The view depends on which vehicles, terrain and creatures the game loads for the viewer.
+The earlier HUD prototype worked for both players at about 200 m. Range depends on what the game loads for each viewer.
 
 ## Install
 
-1. Close the game and install [UE4SS for Subnautica 2](https://www.nexusmods.com/subnautica2/mods/36?tab=files) on the viewer's PC.
-2. [Download the source ZIP](https://github.com/CaitlynJiang/SN2-TadpoleCam/archive/refs/heads/main.zip) and extract it.
-3. Copy the inner `TadpoleCam` folder into `Subnautica2\Binaries\Win64\ue4ss\Mods` under the game install folder.
+Use the same full build on the host and all guests for co-op tests.
 
-Check that `Mods\TadpoleCam\Scripts\main.lua` exists.
+1. Close the game, back up your save and install [UE4SS for Subnautica 2](https://www.nexusmods.com/subnautica2/mods/36?tab=files).
+2. Extract `TadpoleCam-0.3.2.zip` into the game folder containing the `Subnautica2` subfolder. The Git source archive lacks the cooked plugin.
+3. Check for both `Subnautica2/Mods/TadpoleLink` and `Subnautica2/Binaries/Win64/ue4ss/Mods/TadpoleCam`.
 
 ## Start watching
 
-This version uses console commands. A buildable base monitor and a vehicle upgrade are planned.
-
-1. Stand near a Tadpole, close the PDA and open the UE4SS console with **~** or **F10**.
-2. Run `tc_on` and close the console. If several vehicles are available, use `tc_list` and then `tc_on 1` with the number you want.
-3. Run `tc_off` before switching saves or leaving the session.
+Stand by the monitor and press **Ctrl+M** to browse undocked boats. Press **Ctrl+N** to cycle and **Ctrl+M** to watch. While watching, press **Ctrl+N** to return to the list or **Ctrl+M** to close.
 
 ## Camera controls
 
 | Command | What it does |
 | --- | --- |
 | `tc_status` | Check the selected vehicle, distance and capture count. |
+| `tc_interval 67` | Set the capture interval in milliseconds. Default 100, range 50–250. |
+| `tc_grain 0` | Turn off film grain. |
+| `tc_night_ev 0.5` | Increase exposure at night. |
 | `tc_still` | Capture one frame. |
 | `tc_light 1` | Use the default lighting and automatic exposure. |
 | `tc_light 0` / `tc_light 2` | Try the original lighting or request Lumen indirect lighting. |
@@ -36,6 +35,30 @@ This version uses console commands. A buildable base monitor and a vehicle upgra
 | `tc_clear` | Close the view and forget the vehicle selection. |
 | `tc_help` | Show all commands. |
 
-## Run the tests
+Use `auto` to reset interval, grain or night exposure. The diagnostic `tc_on` command bypasses the desk and upgrade checks.
 
-Run `lua Tests/mock.lua` from the repository root with Lua 5.4 or 5.5. The tests simulate vehicle selection, lighting changes, lost targets and camera cleanup. Check image quality and frame rate in the game.
+## TODO
+
+- [ ] Retry missing upgrade and docking data before changing the feed.
+- [ ] Match boats across clients with a stable ID and refresh names during playback.
+- [ ] Detect stale boat data separately from local capture requests.
+- [ ] Replace local import paths in the three overlay textures before publishing.
+
+## To test
+
+- [ ] Join late, then dock, undock, rename the boat and remove the camera.
+- [ ] Watch different boats on the same desk. Close one view and check the other.
+- [ ] Compare turns and creatures at 200 m and 500 m with the driver.
+- [ ] Check REC brightness at night and frame time at 100, 67 and 50 ms.
+
+## Development
+
+Run `lua Tests/mock.lua` with Lua 5.4 or 5.5. For a Windows build, place the source files in a dedicated Subnautica 2 ModKit project using custom UE 5.7.4. Set `SN2_ENGINE_DIR` to its Engine folder and `SN2_RETOC` to the retoc 0.1.5 executable if needed.
+
+```sh
+python -B run.py stage
+python -B mk_tc.py --pack
+python -B bundle.py
+```
+
+Find the packages in `Dist/`. See [monitor layout](CameraFX/README.md) for texture placement.
