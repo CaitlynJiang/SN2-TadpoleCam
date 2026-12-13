@@ -99,7 +99,17 @@ local function makeWorld()
         assert(cls.name=="SceneCapture2D" and not cdo.bReplicates)
         if failAt=="spawn" then return end
         local cam=obj({world=self,at=at,rot=r,bReplicates=false})
-        local cap=obj({bCaptureEveryFrame=true,bCaptureOnMovement=true})
+        local cap=obj({bCaptureEveryFrame=true,bCaptureOnMovement=true,
+            PostProcessSettings={DynamicGlobalIlluminationMethod=0,AutoExposureBias=0}})
+        if failAt=="history" then
+            setmetatable(cap,{__newindex=function(t,k,v)
+                if k=="bAlwaysPersistRenderingState" then error("simulated unavailable history") end
+                rawset(t,k,v)
+            end})
+        elseif failAt=="override" then
+            -- Mimic a build where writes to the nested settings don't stick.
+            cap.PostProcessSettings=setmetatable({},{__newindex=function() end})
+        end
         function cam:GetWorld() return self.world end
         function cam:IsActorBeingDestroyed() return self.dead or false end
         function cam:K2_SetActorLocationAndRotation(p,rotation,sweep,hit,tp)
@@ -159,6 +169,8 @@ assert(run("tc_mount"):find("socket=yes"));assert(actorCount==0)
 assert(run("tc_on"):find("live"));assert(requests==1 and lastRoot.vis==3)
 assert(lastCam.at.X==370 and lastCam.at.Y==200 and lastCam.at.Z==335)
 assert(lastCap.hidden==a and lastCap.CaptureSource==2 and lastTarget.fmt==2)
+assert(lastCap.bAlwaysPersistRenderingState and run("tc_status"):find("light=1 ev=auto"))
+assert(not lastCap.PostProcessSettings.bOverride_DynamicGlobalIlluminationMethod)
 a.p=vec(0,100,0);a.f=vec(0,1,0);a.r.Yaw=90;a.pilot=pc.pawn
 tick();assert(lastCam.at.Y==370 and lastCam.rot.Yaw==90)
 assert(run("tc_status"):find("pilot=occupied"))
@@ -194,4 +206,58 @@ assert(run("tc_on"):find("live"));lastRoot:RemoveFromParent();tick();noLeaks()
 assert(run("tc_on"):find("live"));pc.world=obj();tick();noLeaks()
 assert(run("tc_status"):find("OFF"))
 assert(run("tc_pixel"):find("Open a feed") and render.reads==1)
+-- Lighting is entirely local. Direct changes preserve the original boat even
+-- when the player refreshes a list whose index 1 belongs to a different boat.
+makeWorld();run("tc_clear");local near,far=makeBoat(),makeBoat()
+boats={far}
+assert(run("tc_list"):find("client: 1"))
+assert(run("tc_on","1"):find("light=1 ev=auto"))
+boats={near,far};run("tc_list")
+local previous=lastCam
+post()
+assert(run("tc_light","2"):find("light=2 ev=auto"))
+assert(previous.dead and lastCap.hidden==far and lastCap.bAlwaysPersistRenderingState)
+assert(lastCap.PostProcessSettings.bOverride_DynamicGlobalIlluminationMethod)
+assert(lastCap.PostProcessSettings.DynamicGlobalIlluminationMethod==1)
+assert(lastCap.PostProcessBlendWeight==1 and lastTarget.fmt==2 and lastCap.CaptureSource==2)
+local current=requests;flush();assert(requests==current)
+assert(run("tc_ev","1.5"):find("ev=+1.5",1,true))
+assert(lastCap.PostProcessSettings.bOverride_AutoExposureBias and lastCap.PostProcessSettings.AutoExposureBias==1.5)
+previous=lastCam
+assert(run("tc_ev","1.5"):find("unchanged"))
+for _,bad in ipairs({"-4","3.1","nan","?"}) do assert(run("tc_ev",bad):find("Error")) end
+for _,bad in ipairs({"-1","3","1.5","abc"}) do assert(run("tc_light",bad):find("Error")) end
+assert(lastCam==previous and not previous.dead)
+assert(run("tc_ev","auto"):find("ev=auto"))
+assert(not lastCap.PostProcessSettings.bOverride_AutoExposureBias)
+assert(run("tc_ev","-0.5"):find("ev=-0.5",1,true))
+assert(run("tc_light","0"):find("light=0 ev=auto"))
+assert(not lastCap.bAlwaysPersistRenderingState and not lastCap.PostProcessSettings.bOverride_AutoExposureBias)
+assert(not lastCap.PostProcessSettings.bOverride_DynamicGlobalIlluminationMethod and lastCap.hidden==far)
+assert(run("tc_ev","1"):find("Select tc_light"))
+run("tc_off");noLeaks()
+assert(run("tc_light","1"):find("next tc_on"))
+assert(run("tc_ev","2"):find("next tc_on"))
+assert(run("tc_still"):find("ev=+2.0",1,true))
+assert(lastCap.hidden==far and run("tc_light","2"):find("one capture"))
+current=requests;tick();tick();assert(requests==current)
+assert(run("tc_raw"):find("bypass") and lastTarget.fmt==6 and lastCap.CaptureSource==1)
+assert(not lastCap.bAlwaysPersistRenderingState and run("tc_ev","0"):find("Select tc_light"))
+assert(run("tc_light","1"):find("live"))
+for i=1,12 do
+    run("tc_light",tostring(i%3));tick()
+    assert(aliveActors==1 and aliveTargets==1 and #jobs==1 and lastCap.hidden==far)
+end
+for _,what in ipairs({"history","override"}) do
+    failAt=what
+    assert(run("tc_light","2"):find("restored L0"))
+    assert(run("tc_status"):find("light=0 ev=auto") and not lastCap.bAlwaysPersistRenderingState)
+    assert(aliveActors==1 and aliveTargets==1 and not lastCam.dead)
+    tick();assert(#jobs==1)
+end
+failAt=nil
+assert(run("tc_light","1"):find("live"))
+far.dying=true;assert(run("tc_light","2"):find("Tadpole no longer available"))
+noLeaks();assert(render.reads==1)
+print("PASS | light 0/1/2, EV, raw/still, 12 profile switches, guarded fallback and no retarget")
 print(("PASS | %d capture requests, %d camera spawns, %d RT releases, no outstanding jobs or objects"):format(requests,actorCount,releaseCount))
