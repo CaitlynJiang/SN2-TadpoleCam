@@ -65,6 +65,37 @@ local function label(panel,tree,caption,x,y,w,size,c)
     add(panel,text,x,y,w,23,3)
     return text
 end
+-- Change only the transient capture. Keep the source, render target format,
+-- main player camera, game scalability settings and update rate unchanged.
+-- 0 is the exact 0.1.0 capture path. 1 retains temporal history between
+-- manual captures. 2 additionally requests Lumen diffuse GI, not reflections.
+-- A readback proves the local override was written, not that the GPU uses it.
+local function lighting(s,cap)
+    if s.raw or s.light==0 then return end
+    cap.bAlwaysPersistRenderingState=true
+    assert(cap.bAlwaysPersistRenderingState==true,"No persistent view state flag")
+    if s.light==2 or s.ev~=nil then
+        local pp=cap.PostProcessSettings
+        if s.light==2 then
+            pp.DynamicGlobalIlluminationMethod=1 -- EDynamicGlobalIlluminationMethod::Lumen, UE 5.7
+            pp.bOverride_DynamicGlobalIlluminationMethod=true
+        end
+        if s.ev~=nil then
+            pp.AutoExposureBias=s.ev
+            pp.bOverride_AutoExposureBias=true
+        end
+        cap.PostProcessBlendWeight=1.0
+        local check=cap.PostProcessSettings
+        if s.light==2 then
+            assert(check.bOverride_DynamicGlobalIlluminationMethod==true and
+                check.DynamicGlobalIlluminationMethod==1,"GI override not applied")
+        end
+        if s.ev~=nil then
+            assert(check.bOverride_AutoExposureBias==true and
+                math.abs(check.AutoExposureBias-s.ev)<0.001,"EV override not applied")
+        end
+    end
+end
 local function mount(s,panel,tree)
     local root=widget(tree,"CanvasPanel")
     s.root=root
@@ -91,7 +122,9 @@ local function mount(s,panel,tree)
     add(root,pic,2,30,width,height,2)
     -- Typography is optional on builds with a different SlateFontInfo binding.
     pcall(function()
-        label(root,tree,("TADPOLE  %02d"):format(s.index),13,5,130,12,color(0.68,0.95,1))
+        local mode=s.raw and "RAW" or "L"..s.light
+        if not s.raw and s.ev~=nil then mode=mode..(" %+.1f"):format(s.ev) end
+        label(root,tree,("TADPOLE %02d  %s"):format(s.index,mode),12,5,width-138,12,color(0.68,0.95,1))
         label(root,tree,s.still and "STILL" or "LIVE",width-124,6,55,11,
             s.still and color(1,0.60,0.12) or color(0.15,1,0.73))
         label(root,tree,"tc_off",width-57,6,55,11,color(0.62,0.79,0.83))
@@ -125,6 +158,9 @@ function M.prepare(s,pose)
     assert(cap.bCaptureEveryFrame==false and cap.bCaptureOnMovement==false,"Automatic capture is still enabled")
     cap.FOVAngle=88.0
     cap.CaptureSource=s.raw and 1 or 2
+    s.stage="lighting"
+    lighting(s,cap)
+    s.stage="capture-settings"
     cap.TextureTarget=s.rt
     assert(same(cap.TextureTarget,s.rt),"Capture target binding failed")
     -- Hide only the selected hull in this view; never hide it in the game.

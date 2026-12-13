@@ -1,12 +1,21 @@
--- Tadpole Cam 0.1.0 | UE4SS console prototype, local viewer only.
+-- Tadpole Cam 0.1.1 | UE4SS console prototype, local viewer only.
 -- Nothing runs until a command is used. All camera work is on the game thread.
 local helpers=require("UEHelpers")
 local view=require("TadpoleCamView")
-local VERSION="v0.1.0"
+local VERSION="v0.1.1"
 local PREFIX="[TadpoleCam] "
 local PERIOD=100
 local running,installed,choices=nil,nil,{}
 local forward,up=270,35 -- Unreal units, tunable while watching
+local light,ev=1,nil -- session only; 0 legacy, 1 persistent view, 2 persistent + GI request
+local function look(level,bias)
+    return ("light=%d ev=%s"):format(level,bias==nil and "auto" or ("%+.1f"):format(bias))
+end
+local function settings(s)
+    if not s then return look(light,ev) end
+    if s.raw then return "light=raw (bypass)" end
+    return look(s.light,s.ev)
+end
 local last="idle"
 local function log(msg) print(PREFIX..msg.."\n") end
 local function try(fn,...)
@@ -157,26 +166,54 @@ local function schedule(s)
         end)
     end)
 end
-local function start(param,mode)
-    local pc,world,boat,token=pick(param)
+local function open(pc,world,boat,token,mode,level,bias)
     local pose=sample(boat)
-    if running then stop("switching feed") end
+    if running then
+        local previous=stop("switching feed")
+        if previous:find("cleanup",1,true) then return previous end
+    end
     installed=token
     local s={pc=pc,world=world,boat=boat,id=token.id,index=token.index,
-        stage="starting",frames=0,still=mode=="still",raw=mode=="raw"}
+        stage="starting",frames=0,still=mode=="still",raw=mode=="raw",light=level,ev=bias}
     running=s
     local ok,err=pcall(function()
         view.prepare(s,pose)
         view.capture(s,pose)
         schedule(s)
     end)
-    if not ok then return fail(s,err) end
-    return ("#%d %s | 512x288 | %s | tc_off to close"):format(token.index,mode,
+    if not ok then
+        local why=fail(s,err)
+        -- Discard the partially configured camera before retrying the known-good path.
+        if s.stage=="lighting" and not s.raw and level>0 and not why:find("cleanup",1,true) then
+            light,ev=0,nil
+            log(why)
+            return "Lighting unavailable, restored L0: "..open(pc,world,boat,token,mode,0,nil)
+        end
+        return why
+    end
+    if not s.raw then light,ev=level,bias end
+    return ("#%d %s | %s | 512x288 | %s | tc_off to close"):format(token.index,mode,settings(s),
         s.still and "one capture requested" or "up to 10 captures/s")
+end
+local function start(param,mode)
+    local pc,world,boat,token=pick(param)
+    return open(pc,world,boat,token,mode,light,ev)
+end
+local function relight(level,bias)
+    local s=running
+    if not s then
+        light,ev=level,bias
+        return settings().." | next tc_on or tc_still"
+    end
+    local ok,err=pcall(active,s)
+    if not ok then return fail(s,err) end
+    if not s.raw and s.light==level and s.ev==bias then return settings(s).." | unchanged" end
+    -- Do not resolve the old list number again: tc_list can reorder while watching.
+    return open(s.pc,s.world,s.boat,installed,s.still and "still" or "live",level,bias)
 end
 local function status()
     local s=running
-    local summary=VERSION.." | "..(installed and "mounted #"..installed.index or "unmounted")
+    local summary=VERSION.." | "..(installed and "mounted #"..installed.index or "unmounted").." | "..settings(s)
     if not s then return summary.." | OFF | "..last end
     local ok,err=pcall(active,s)
     if not ok then return fail(s,err) end
@@ -209,6 +246,21 @@ end)
 command("tc_on",1,function(args) return start(args[1],"live") end)
 command("tc_still",1,function(args) return start(args[1],"still") end)
 command("tc_raw",1,function(args) return start(args[1],"raw") end)
+command("tc_light",1,function(args)
+    if not args[1] then return settings(running).." | 0 legacy, 1 history, 2 history + Lumen GI request" end
+    local level=tonumber(args[1])
+    check(level==0 or level==1 or level==2,"Use tc_light 0, 1 or 2.")
+    -- Every named profile resets manual EV, so A/B comparisons are repeatable.
+    return relight(level,nil)
+end)
+command("tc_ev",1,function(args)
+    if not args[1] then return settings(running).." | tc_ev auto or -3..3" end
+    check(not (running and running.raw) and light~=0,"Select tc_light 1 or 2 first.")
+    if tostring(args[1]):lower()=="auto" then return relight(light,nil) end
+    local value=tonumber(args[1])
+    check(number(value) and math.abs(value)<=3,"Use tc_ev auto or -3..3.")
+    return relight(light,tonumber(("%.1f"):format(value)))
+end)
 command("tc_status",0,status)
 -- Explicit diagnostic only. Never perform a GPU readback in the refresh loop.
 command("tc_pixel",0,function()
@@ -232,6 +284,7 @@ command("tc_offset",2,function(args)
 end)
 command("tc_help",0,function()
     return "tc_on [N] | tc_off | tc_list | tc_status | tc_still [N] | tc_raw [N]\n"..
+        "tc_light 0/1/2 (legacy/history/GI) | tc_ev auto or -3..3\n"..
         "tc_mount [N] | tc_clear | tc_offset 270 35 | tc_pixel | local test only"
 end)
 if type(RegisterLoadMapPreHook)=="function" then
@@ -240,4 +293,4 @@ if type(RegisterLoadMapPreHook)=="function" then
         installed=nil;choices={}
     end)
 end
-log(VERSION.." loaded. tc_on | tc_off | tc_help")
+log(VERSION.." loaded. tc_on | tc_light 0/1/2 | tc_off | tc_help")
