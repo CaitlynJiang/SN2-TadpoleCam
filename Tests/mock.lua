@@ -89,8 +89,16 @@ function system.ActivePings:ForEach(fn)
     for i,p in ipairs(pings) do fn(i,{get=function() return p end}) end
 end
 local pingLib=obj({GetPingSystemComponent=function(_,w) assert(w==world);return system end})
+local clock=obj({night=false,queries=0})
+function clock:IsNight(context)
+    assert(context==pc)
+    self.queries=self.queries+1
+    if self.unavailable then error("No clock") end
+    return self.night
+end
 function FName(value) return value end
 function StaticFindObject(path)
+    if path=="/Script/UWETimeOfDay.Default__UWETimeOfDayStatics" then return clock end
     if path=="/Script/UWEPingSystem.Default__UWEPingSystemStatics" then return pingLib end
     if path=="/TadpoleLink/DA_TC_Camera_Item.DA_TC_Camera_Item" then return cameraItem end
     if path=="/Script/Engine.Default__KismetRenderingLibrary" then return render end
@@ -117,7 +125,8 @@ local function makeWorld()
         if failAt=="spawn" then return end
         local cam=obj({world=self,at=at,rot=r,bReplicates=false})
         local cap=obj({bCaptureEveryFrame=true,bCaptureOnMovement=true,
-            PostProcessSettings={DynamicGlobalIlluminationMethod=0,AutoExposureBias=0}})
+            PostProcessBlendWeight=1,
+            PostProcessSettings={DynamicGlobalIlluminationMethod=0,AutoExposureBias=0,FilmGrainIntensity=0.3}})
         if failAt=="history" then
             setmetatable(cap,{__newindex=function(t,k,v)
                 if k=="bAlwaysPersistRenderingState" then error("simulated unavailable history") end
@@ -160,7 +169,12 @@ end
 function RegisterConsoleCommandHandler(k,f) assert(not cmds[k]);cmds[k]=f end
 function RegisterLoadMapPreHook(f) loadMap=f end
 function FText(v) return v end
-function ExecuteWithDelay(ms,f) assert(ms==100 or ms==500);jobs[#jobs+1]=f end
+local lastDelay
+function ExecuteWithDelay(ms,f)
+    assert(ms==500 or (ms>=50 and ms<=250 and ms%1==0))
+    lastDelay=ms
+    jobs[#jobs+1]=f
+end
 function ExecuteInGameThread(f) threads[#threads+1]=f end
 local function post() local q=jobs;jobs={};for _,f in ipairs(q) do f() end end
 local function flush() local q=threads;threads={};for _,f in ipairs(q) do f() end end
@@ -299,7 +313,9 @@ local function display()
         w[n].vis=1
         w:AddChildToCanvas(w[n])
     end
-    local c=obj({widget=w,updates=0,visible=false,ticking=false})
+    local c=obj({widget=w,updates=0,visible=false,ticking=false,redraw=0.1})
+    function c:GetRedrawTime() return self.redraw end
+    function c:SetRedrawTime(value) if not self.reject then self.redraw=value end end
     function c:GetWidget() return self.widget end
     function c:SetVisibility(value,children) assert(children==false);self.visible=value end
     function c:SetComponentTickEnabled(value) self.ticking=value end
@@ -343,6 +359,7 @@ end
 local d,ordinary,wrongWorld=desk(),desk(world,"BP_Desk_C"),desk(obj())
 local function standby(desk)
     assert(not desk.TCDisplay.visible and not desk.TCDisplay.ticking)
+    assert(desk.TCDisplay.redraw==0.1)
     for _,w in pairs(desk.TCDisplay.widget.children) do assert(w.vis==1 and not w.Brush.ResourceObject) end
 end
 local one,two,other=ship(15250),ship(62210),ship(800)
@@ -451,6 +468,73 @@ press();assert(contains("TADPOLE 02"));advance(40);standby(d);noLeaks()
 system.dead=true
 press();assert(contains("TADPOLE 02"));advance(40);standby(d);noLeaks()
 print("PASS | dock filter, revalidation, docking mid-feed, name match, ambiguous signal, unknown client state, screen power")
+-- Tuning a live monitor must not reset the view state, capture an extra
+-- frame, leak display settings to another viewer, or create extra timers.
+assert(clock.queries==0)
+assert(run("tc_help"):find("tc_night_ev"))
+assert(run("tc_interval"):find("interval=100ms"))
+for cmd,values in pairs({tc_interval={"49","251","67.1","nan"},tc_grain={"-0.1","1.1","?"},tc_night_ev={"-4","4","?"}}) do
+    for _,v in ipairs(values) do assert(run(cmd,v):find("Error")) end
+end
+assert(run("tc_interval","67"):find("interval=67ms"))
+assert(run("tc_grain","0"):find("grain=0"))
+assert(run("tc_night_ev","0.5"):find("night_ev=+0.5",1,true))
+assert(#jobs==0 and clock.queries==0)
+press();press();tick()
+local display=d.TCDisplay
+local camera,target,pp=lastCam,lastTarget,lastCap.PostProcessSettings
+assert(display.redraw==0.067 and lastDelay==67 and #jobs==1)
+assert(pp.FilmGrainIntensity==0 and pp.bOverride_FilmGrainIntensity)
+assert(not pp.bOverride_AutoExposureBias and run("tc_status"):find("(day)",1,true))
+before=requests
+assert(run("tc_grain","0.15"):find("grain=0.15",1,true) and pp.FilmGrainIntensity==0.15)
+assert(run("tc_interval","50"):find("interval=50ms") and display.redraw==0.05)
+assert(requests==before and lastCam==camera and lastTarget==target and #jobs==1)
+clock.night=true
+local queries=clock.queries
+advance(10)
+assert(clock.queries==queries+1 and lastDelay==50 and requests==before+10)
+assert(pp.bOverride_AutoExposureBias and pp.AutoExposureBias==0.5)
+assert(run("tc_night_ev","-0.3"):find("(night)",1,true) and pp.AutoExposureBias==-0.3)
+clock.unavailable=true;advance(10)
+assert(not pp.bOverride_AutoExposureBias and run("tc_status"):find("clock unavailable"))
+clock.unavailable=false;advance(10)
+assert(pp.bOverride_AutoExposureBias and pp.AutoExposureBias==-0.3)
+clock.night=false;advance(10);assert(not pp.bOverride_AutoExposureBias)
+display.reject=true
+assert(run("tc_interval","67"):find("Error") and run("tc_status"):find("interval=50ms"))
+display.reject=false
+assert(run("tc_grain","auto"):find("grain=auto") and not pp.bOverride_FilmGrainIntensity)
+assert(run("tc_interval","auto"):find("interval=100ms") and display.redraw==0.1)
+assert(lastCam==camera and lastTarget==target and #jobs==1)
+run("tc_interval","250");press();standby(d);noLeaks()
+run("tc_ev","-0.7");clock.night=true
+press();press();tick()
+pp=lastCap.PostProcessSettings
+assert(lastDelay==250 and pp.AutoExposureBias==-0.3 and display.redraw==0.25)
+clock.night=false;advance(2)
+assert(pp.bOverride_AutoExposureBias and pp.AutoExposureBias==-0.7)
+clock.night=true;advance(2);assert(pp.AutoExposureBias==-0.3)
+run("tc_night_ev","auto");assert(pp.AutoExposureBias==-0.7)
+queries=clock.queries;advance(6);assert(clock.queries==queries)
+press();standby(d);noLeaks()
+run("tc_interval","auto");run("tc_ev","auto")
+run("tc_grain","0.2");run("tc_night_ev","0.8")
+assert(run("tc_raw"):find("bypass"))
+assert(not lastCap.PostProcessSettings.bOverride_FilmGrainIntensity)
+assert(not lastCap.PostProcessSettings.bOverride_AutoExposureBias)
+assert(run("tc_grain","0"):find("Select tc_light"))
+assert(run("tc_light","0"):find("light=0"))
+assert(not lastCap.PostProcessSettings.bOverride_FilmGrainIntensity and clock.queries==queries)
+assert(run("tc_light","1"):find("light=1"))
+assert(lastCap.PostProcessSettings.FilmGrainIntensity==0.2 and lastCap.PostProcessSettings.AutoExposureBias==0.8)
+assert(run("tc_still"):find("one capture"))
+before=requests
+run("tc_night_ev","auto");run("tc_grain","auto");tick();tick()
+assert(requests==before and #jobs==1)
+run("tc_off");noLeaks()
+assert(render.reads==1 and second.TCDisplay.redraw==0.1)
+print("PASS | in-place interval, screen redraw restore, grain, night/day/unknown, EV priority, limits and single timer")
 desks={};failAt="slot";press();failAt=nil;noLeaks()
 print("PASS | world widget without HUD, stale widget, pilot, rebind, fault cleanup and disconnect")
 print("PASS | dedicated desk, previews, upgrade filter, stale selection, switching, >500m, module removal, distance, teardown")

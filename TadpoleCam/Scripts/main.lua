@@ -2,10 +2,11 @@
 -- No standing timers. The legacy console path remains available for diagnostics.
 local helpers=require("UEHelpers")
 local view=require("TadpoleCamView")
-local VERSION="v0.3.1-alpha"
+local VERSION="v0.3.2-alpha"
 local station
 local PREFIX="[TadpoleCam] "
-local PERIOD=100
+local defaults={interval=100}
+local tuning={interval=defaults.interval}
 local running,installed,choices=nil,nil,{}
 local forward,up=270,35 -- Unreal units, tunable while watching
 local light,ev=1,nil -- session only; 0 legacy, 1 persistent view, 2 persistent + GI request
@@ -13,9 +14,15 @@ local function look(level,bias)
     return ("light=%d ev=%s"):format(level,bias==nil and "auto" or ("%+.1f"):format(bias))
 end
 local function settings(s)
-    if not s then return look(light,ev) end
-    if s.raw then return "light=raw (bypass)" end
-    return look(s.light,s.ev)
+    local t=s or tuning
+    local current=s and look(s.light,s.ev) or look(light,ev)
+    if s and s.raw then current="light=raw (bypass)" end
+    local night=t.nightEV and ("%+.1f"):format(t.nightEV) or "auto"
+    if s and s.nightEV then
+        night=night..(s.isNight==nil and "(clock unavailable)" or s.isNight and "(night)" or "(day)")
+    end
+    return ("%s interval=%dms grain=%s night_ev=%s"):format(current,t.interval,
+        t.grain and ("%g"):format(t.grain) or "auto",night)
 end
 local last="idle"
 local function log(msg) print(PREFIX..msg.."\n") end
@@ -153,16 +160,43 @@ local function fail(s,err)
     if running~=s then return "Already closed." end
     return stop("Failed at "..s.stage.." | "..tostring(err))
 end
+local function interval(s,value)
+    if s.link then
+        local ok,err=pcall(view.screen.interval,s,value)
+        if not ok then
+            pcall(view.screen.interval,s,s.interval)
+            error(err,0)
+        end
+    end
+    s.interval=value
+end
+local function optional(fn,s,value)
+    local ok,err=pcall(fn,s,value)
+    if not ok then log("Tuning unavailable | "..tostring(err)) end
+    return ok
+end
 local function schedule(s)
     -- One pending callback, no catch-up frames. Only a pointer comparison
     -- happens outside the game thread. A still frame also checks for map unload.
-    ExecuteWithDelay(s.still and 500 or PERIOD,function()
+    local delay=s.still and 500 or s.interval
+    ExecuteWithDelay(delay,function()
         if running~=s then return end
         ExecuteInGameThread(function()
             if running~=s then return end
             local ok,err=pcall(function()
                 active(s)
-                if s.link and s.frames%5==0 then station.check(s) end
+                -- Count scheduled milliseconds, not frames. Faster capture
+                -- must not multiply the inventory or day/night query rate.
+                s.checkMs=s.checkMs+delay
+                if s.frames==0 or s.checkMs>=500 then
+                    s.checkMs=0
+                    if s.link then station.check(s) end
+                    if not s.still and s.nightEV~=nil and s.frames>0 then
+                        local updated,why=pcall(view.night,s,s.nightEV)
+                        if not updated and not s.clockFault then log("Night EV unavailable | "..tostring(why)) end
+                        s.clockFault=not updated
+                    end
+                end
                 if not s.still then view.capture(s,sample(s.boat)) end
                 schedule(s)
             end)
@@ -182,10 +216,16 @@ local function open(pc,world,boat,token,mode,level,bias,link)
     end
     installed=token
     local s={pc=pc,world=world,boat=boat,id=token.id,index=token.index,link=link,
-        stage="starting",frames=0,still=mode=="still",raw=mode=="raw",light=level,ev=bias}
+        stage="starting",frames=0,still=mode=="still",raw=mode=="raw",light=level,ev=bias,
+        interval=defaults.interval,checkMs=0}
     running=s
     local ok,err=pcall(function()
         view.prepare(s,pose)
+        if tuning.interval~=defaults.interval then optional(interval,s,tuning.interval) end
+        if not s.raw and level>0 then
+            if tuning.grain~=nil then optional(view.grain,s,tuning.grain) end
+            if tuning.nightEV~=nil then optional(view.night,s,tuning.nightEV) end
+        end
         -- Give the world widget a redraw interval for the connection state.
         -- The first deferred capture checks the same desk, boat and upgrade again.
         if link then s.stage="connecting" else view.capture(s,pose) end
@@ -203,7 +243,7 @@ local function open(pc,world,boat,token,mode,level,bias,link)
     end
     if not s.raw then light,ev=level,bias end
     return ("#%d %s | %s | 512x288 | %s | %s to close"):format(token.index,mode,settings(s),
-        s.still and "one capture requested" or "up to 10 captures/s",link and "Ctrl+M" or "tc_off")
+        s.still and "one capture requested" or "manual capture",link and "Ctrl+M" or "tc_off")
 end
 local function start(param,mode)
     local pc,world,boat,token=pick(param)
@@ -271,6 +311,35 @@ command("tc_ev",1,function(args)
     check(number(value) and math.abs(value)<=3,"Use tc_ev auto or -3..3.")
     return relight(light,tonumber(("%.1f"):format(value)))
 end)
+local function control(name,key,low,high,apply)
+    local usage=("%s auto | %g..%g"):format(name,low,high)
+    command(name,1,function(args)
+        if not args[1] then return settings(running).." | "..usage end
+        local value=defaults[key]
+        if tostring(args[1]):lower()~="auto" then
+            value=tonumber(args[1])
+            check(number(value) and value>=low and value<=high,usage)
+            if key=="interval" then
+                check(value%1==0,"Use whole milliseconds.")
+            elseif key=="nightEV" then
+                value=tonumber(("%.1f"):format(value))
+            end
+        end
+        local s=running
+        if s and not s.still then
+            if key~="interval" then check(not s.raw and s.light>0,"Select tc_light 1 or 2 first.") end
+            active(s)
+            apply(s,value)
+            if key=="nightEV" then s.clockFault=nil end
+        end
+        tuning[key]=value
+        if s and not s.still then return settings(s) end
+        return settings().." | next capture session"
+    end)
+end
+control("tc_interval","interval",50,250,interval)
+control("tc_grain","grain",0,1,view.grain)
+control("tc_night_ev","nightEV",-3,3,view.night)
 command("tc_status",0,status)
 -- Explicit diagnostic only. Never perform a GPU readback in the refresh loop.
 command("tc_pixel",0,function()
@@ -295,6 +364,7 @@ end)
 command("tc_help",0,function()
     return "tc_on [N] | tc_off | tc_list | tc_status | tc_still [N] | tc_raw [N]\n"..
         "tc_light 0/1/2 (legacy/history/GI) | tc_ev auto or -3..3\n"..
+        "tc_interval 50..250 ms | tc_grain 0..1 | tc_night_ev -3..3 | auto resets each\n"..
         "tc_mount [N] | tc_clear | tc_offset 270 35 | tc_pixel | local test only"
 end)
 station=require("TadpoleStation")({

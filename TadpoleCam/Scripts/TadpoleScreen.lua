@@ -12,6 +12,18 @@ return function(valid,same)
             and same(s.desk.TCDisplay,s.display) and same(s.display:GetWidget(),s.monitor)
             and same(s.monitor.TCFeed,s.feed)
     end
+    -- Change only the current viewer's component, in seconds. The widget
+    -- still redraws on request, never on an independent repeating timer.
+    function M.interval(s,ms)
+        if s.originalRedraw==nil then
+            if ms==100 then return end
+            s.originalRedraw=s.display:GetRedrawTime()
+            assert(type(s.originalRedraw)=="number","Cannot read display interval")
+        end
+        local seconds=ms==100 and s.originalRedraw or ms/1000
+        s.display:SetRedrawTime(seconds)
+        assert(math.abs(s.display:GetRedrawTime()-seconds)<0.00001,"Display interval rejected")
+    end
     function M.release(s)
         local w=s.monitor
         if valid(s.feed) then
@@ -26,6 +38,9 @@ return function(valid,same)
         if valid(s.display) then
             pcall(function() s.display:SetVisibility(false,false) end)
             pcall(function() s.display:SetComponentTickEnabled(false) end)
+            if s.originalRedraw then
+                pcall(function() s.display:SetRedrawTime(s.originalRedraw) end)
+            end
         end
     end
     function M.show(s,heading,lines,hint)

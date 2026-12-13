@@ -105,7 +105,7 @@ function M.distance(s)
     if s.link then s.monitor.TCHeading:SetText(FText(screen.heading(s))) end
 end
 -- Change only the transient capture. Keep the source, render target format,
--- main player camera, game scalability settings and update rate unchanged.
+-- main player camera and game scalability settings unchanged.
 -- 0 is the exact 0.1.0 capture path. 1 retains temporal history between
 -- manual captures. 2 additionally requests Lumen diffuse GI, not reflections.
 -- A readback proves the local override was written, not that the GPU uses it.
@@ -134,6 +134,45 @@ local function lighting(s,cap)
                 math.abs(check.AutoExposureBias-s.ev)<0.001,"EV override not applied")
         end
     end
+end
+-- Apply optional controls in place. A failed write must not leave a partial
+-- override or force a new SceneCapture and a cold exposure history.
+local function override(s,field,value)
+    local cap=s.cap
+    local pp=cap.PostProcessSettings
+    local flag="bOverride_"..field
+    local old,enabled=pp[field],pp[flag]
+    local ok,err=pcall(function()
+        if value~=nil then pp[field]=value end
+        pp[flag]=value~=nil
+        local check=cap.PostProcessSettings
+        assert(check[flag]==(value~=nil) and
+            (value==nil or math.abs(check[field]-value)<0.001),field.." override unavailable")
+    end)
+    if not ok then
+        pcall(function() pp[field]=old;pp[flag]=enabled end)
+        error(err,0)
+    end
+end
+function M.grain(s,value)
+    override(s,"FilmGrainIntensity",value)
+    s.grain=value
+end
+local function isNight(s)
+    if not valid(s.clock) then s.clock=get("/Script/UWETimeOfDay.Default__UWETimeOfDayStatics") end
+    return s.clock:IsNight(s.pc)
+end
+function M.night(s,value)
+    local state
+    if value~=nil then
+        local ok,result=pcall(isNight,s)
+        if ok and type(result)=="boolean" then state=result end
+    end
+    -- Unknown time and dawn both restore tc_ev, including the automatic case.
+    local before=s.isNight and s.nightEV or s.ev
+    local after=state and value or s.ev
+    if before~=after then override(s,"AutoExposureBias",after) end
+    s.nightEV,s.isNight=value,state
 end
 local function mount(s,panel,tree)
     local root=widget(tree,"CanvasPanel")
