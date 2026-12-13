@@ -2,7 +2,7 @@
 -- No standing timers. The legacy console path remains available for diagnostics.
 local helpers=require("UEHelpers")
 local view=require("TadpoleCamView")
-local VERSION="v0.2.0-alpha"
+local VERSION="v0.3.0-alpha"
 local station
 local PREFIX="[TadpoleCam] "
 local PERIOD=100
@@ -147,7 +147,7 @@ end
 local function active(s)
     check(localPlayer(s.pc) and valid(s.world) and same(s.pc:GetWorld(),s.world),"World changed")
     check(isBoat(s.boat,s.world) and key(s.boat)==s.id,"Tadpole no longer available")
-    check(valid(s.parent) and valid(s.root) and same(s.root:GetParent(),s.parent),"HUD closed")
+    view.validate(s)
 end
 local function fail(s,err)
     if running~=s then return "Already closed." end
@@ -186,7 +186,9 @@ local function open(pc,world,boat,token,mode,level,bias,link)
     running=s
     local ok,err=pcall(function()
         view.prepare(s,pose)
-        view.capture(s,pose)
+        -- Give the world widget a redraw interval for the connection state.
+        -- The first deferred capture checks the same desk, boat and upgrade again.
+        if link then s.stage="connecting" else view.capture(s,pose) end
         schedule(s)
     end)
     if not ok then

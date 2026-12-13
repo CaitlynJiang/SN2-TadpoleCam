@@ -14,6 +14,8 @@ end
 local function same(a,b)
     return valid(a) and valid(b) and a:GetAddress()==b:GetAddress()
 end
+local screen=require("TadpoleScreen")(valid,same)
+M.screen=screen
 local function widget(outer,name)
     local obj=StaticConstructObject(get("/Script/UMG."..name),outer)
     assert(valid(obj),"Cannot create "..name)
@@ -100,9 +102,7 @@ function M.card(pc,heading,lines,hint)
     return root
 end
 function M.distance(s)
-    if valid(s.rangeText) then
-        s.rangeText:SetText(FText(("TADPOLE %02d    %d m"):format(s.index,s.link.distance)))
-    end
+    if s.link then s.monitor.TCHeading:SetText(FText(screen.heading(s))) end
 end
 -- Change only the transient capture. Keep the source, render target format,
 -- main player camera, game scalability settings and update rate unchanged.
@@ -163,19 +163,25 @@ local function mount(s,panel,tree)
     pcall(function()
         local mode=s.raw and "RAW" or "L"..s.light
         if not s.raw and s.ev~=nil then mode=mode..(" %+.1f"):format(s.ev) end
-        local title=label(root,tree,("TADPOLE %02d  %s"):format(s.index,mode),12,5,width-138,12,color(0.68,0.95,1))
-        if s.link then s.rangeText=title; M.distance(s) end
+        label(root,tree,("TADPOLE %02d  %s"):format(s.index,mode),12,5,width-138,12,color(0.68,0.95,1))
         label(root,tree,s.still and "STILL" or "LIVE",width-124,6,55,11,
             s.still and color(1,0.60,0.12) or color(0.15,1,0.73))
-        label(root,tree,s.link and "Ctrl+M" or "tc_off",width-65,6,64,11,color(0.62,0.79,0.83))
+        label(root,tree,"tc_off",width-65,6,64,11,color(0.62,0.79,0.83))
     end)
     add(panel,root,-28,92,width+4,height+34,120,true)
     assert(same(root:GetParent(),panel),"HUD attachment failed")
     s.parent=panel
 end
 function M.prepare(s,pose)
-    s.stage="HUD"
-    local panel,tree=findCanvas(s.pc)
+    local panel,tree
+    if s.link then
+        s.stage="connecting"
+        s.desk=s.link.desk
+        screen.show(s,screen.heading(s),{},"placeholder text")
+    else
+        s.stage="HUD"
+        panel,tree=findCanvas(s.pc)
+    end
     s.stage="render-target"
     s.lib=get("/Script/Engine.Default__KismetRenderingLibrary")
     -- FinalColorLDR. The alternative uses SceneColorHDRNoAlpha for alpha troubleshooting.
@@ -206,20 +212,29 @@ function M.prepare(s,pose)
     -- Hide only the selected hull in this view; never hide it in the game.
     pcall(function() cap:HideActorComponents(s.boat,true) end)
     s.stage="monitor"
-    mount(s,panel,tree)
+    if not s.link then mount(s,panel,tree) end
+end
+function M.validate(s)
+    if s.link then
+        assert(screen.attached(s),"Monitor disconnected")
+        if s.frames>0 then assert(same(s.feed.Brush.ResourceObject,s.rt),"Monitor target changed") end
+    else
+        assert(valid(s.root) and same(s.root:GetParent(),s.parent),"Monitor removed from HUD")
+    end
 end
 function M.capture(s,pose)
     s.stage="update"
     assert(valid(s.camera) and valid(s.cap) and valid(s.rt),"Capture no longer available")
-    assert(valid(s.root) and same(s.root:GetParent(),s.parent),"Monitor removed from HUD")
+    if s.frames==0 then M.validate(s) end
     assert(same(s.cap.TextureTarget,s.rt),"Render target changed")
-    if s.frames>0 then
+    if s.frames>0 or s.link then
         assert(s.camera:K2_SetActorLocationAndRotation(pose.location,pose.rotation,false,{},true)~=false,
             "Camera transform failed")
     end
     s.stage="capture"
     s.cap:CaptureScene()
     s.frames=s.frames+1
+    if s.link then screen.live(s) end
     s.stage=s.still and "still" or "live"
 end
 function M.close(s)
@@ -228,6 +243,7 @@ function M.close(s)
     local function step(what,obj,fn)
         if valid(obj) and not pcall(fn,obj) then faults[#faults+1]=what end
     end
+    if s.link then screen.release(s) end
     step("hide",s.root,function(r) r:SetVisibility(1) end)
     step("remove",s.root,function(r) r:RemoveFromParent() end)
     step("image",s.pic,function(i) i:SetBrushResourceObject(nil) end)

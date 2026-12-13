@@ -277,16 +277,31 @@ makeWorld();run("tc_clear")
 local function press(k) hot[k or "M"]();flush() end
 local function advance(n) for i=1,n do tick() end end
 local function contains(v)
-    for _,w in pairs(lastRoot.children) do
-        if w.text and w.text:find(v,1,true) then return true end
+    local source=lastRoot
+    if not lastRoot:GetParent() then source=desks[1].TCDisplay.widget end
+    for _,w in pairs(source.children) do
+        if w.vis==3 and w.text and w.text:find(v,1,true) then return true end
     end
     return false
+end
+local function display()
+    local w=ui("UserWidget")
+    for _,n in ipairs({"TCHeading","TCHint","TCFeed","TCRow1","TCRow2","TCRow3","TCRow4","TCRow5"}) do
+        w[n]=ui(n=="TCFeed" and "Image" or "TextBlock")
+        w[n].vis=1
+        w:AddChildToCanvas(w[n])
+    end
+    local c=obj({widget=w,updates=0})
+    function c:GetWidget() return self.widget end
+    function c:RequestRenderUpdate() self.updates=self.updates+1 end
+    return c
 end
 local function desk(w,kind)
     local d=obj({kind=kind or "BP_TC_Monitor_C",world=w or world,cm=150})
     function d:GetWorld() return self.world end
     function d:IsActorBeingDestroyed() return self.dying end
     function d:GetActorEnableCollision() return not self.preview end
+    d.TCDisplay=display()
     return d
 end
 function pc.pawn:GetDistanceTo(other) return other.cm or 9000 end
@@ -306,6 +321,9 @@ local function ship(cm)
     return b
 end
 local d,ordinary,wrongWorld=desk(),desk(world,"BP_Desk_C"),desk(obj())
+local function standby(desk)
+    for _,w in pairs(desk.TCDisplay.widget.children) do assert(w.vis==1 and not w.Brush.ResourceObject) end
+end
 local one,two,other=ship(15250),ship(62210),ship(800)
 one.UpgradeInventoryComponent.equipped=true
 two.UpgradeInventoryComponent.equipped=true
@@ -318,6 +336,7 @@ press();assert(contains("Stand beside") and aliveActors==0);advance(6);noLeaks()
 desks={d}
 d.preview=true;press();assert(contains("Stand beside"));d.preview=false
 d.cm=330;press();assert(contains("Stand beside"));d.cm=190
+failAt="hud" -- Normal use must work even while the HUD is unavailable.
 cameraItem.dead=true;press();assert(contains("item unavailable"));cameraItem.dead=nil
 boats={other};press();assert(contains("No equipped"));advance(6);noLeaks()
 boats={one,two,other};press()
@@ -329,21 +348,49 @@ boats={ordered[1],other}
 press();assert(contains("no longer available") and aliveActors==0)
 boats={one,two,other}
 press();press("N");press()
+assert(contains("placeholder text") and d.TCDisplay.widget.TCFeed.vis==1)
+tick()
 assert(lastCap.hidden==ordered[2] and aliveActors==1 and contains("Ctrl+M"))
+assert(next(panel.children)==nil and d.TCDisplay.widget.TCFeed.Brush.ResourceObject==lastTarget)
+assert(d.TCDisplay.widget.TCFeed.vis==3 and d.TCDisplay.updates>0)
 advance(6);assert(aliveActors==1 and #jobs==1)
+local second=desk()
+second.cm=105
+desks={d,second}
 press("N");assert(aliveActors==0 and contains("1 OF 2"))
-press();assert(lastCap.hidden==ordered[1])
+standby(second)
+desks={d}
+press();tick();assert(lastCap.hidden==ordered[1])
 ordered[1].cm=73700
 advance(5);assert(contains("737 m") and aliveActors==1)
 ordered[1].UpgradeInventoryComponent.equipped=false
 advance(5);assert(contains("removed") and contains("737 m") and aliveActors==0)
 advance(6);noLeaks()
-press();press();assert(lastCap.hidden==ordered[2] and aliveActors==1)
-d.cm=460;advance(5);assert(contains("out of reach"));advance(6);noLeaks()
+press();press();tick();assert(lastCap.hidden==ordered[2] and aliveActors==1)
+d.cm=460;advance(5);standby(d);noLeaks()
 d.cm=140;press();press();d.dying=true;advance(5);assert(aliveActors==0);advance(6);noLeaks()
 d.dying=false;press();advance(40);noLeaks()
 press();press();press();noLeaks()
 press();loadMap();noLeaks()
 press();press();loadMap();noLeaks()
-failAt="slot";press();failAt=nil;noLeaks()
+standby(d)
+local old=d.TCDisplay
+press();d.TCDisplay=display();press();noLeaks();standby(d)
+press();press();advance(2);d.TCDisplay=old;tick();noLeaks();standby(d)
+for _,fault in ipairs({"image","capture","allocate","component"}) do
+    failAt=fault;press();press();advance(8);noLeaks();standby(d)
+end
+failAt=nil
+ordered[2].pilot=obj({PlayerState=obj({GetPlayerName=function() return "TestPilot" end})})
+press();press();advance(2);assert(contains("TestPilot"))
+ordered[2].dying=true;tick();assert(contains("disconnected"));advance(6);noLeaks();standby(d)
+ordered[2].dying=false
+press();press()
+local before=requests
+ordered[2].UpgradeInventoryComponent.equipped=false
+tick();assert(requests==before and aliveActors==0 and contains("removed"))
+advance(6);standby(d);noLeaks()
+ordered[2].UpgradeInventoryComponent.equipped=true
+desks={};failAt="slot";press();failAt=nil;noLeaks()
+print("PASS | world widget without HUD, stale widget, pilot, rebind, fault cleanup and disconnect")
 print("PASS | dedicated desk, previews, upgrade filter, stale selection, switching, >500m, module removal, distance, teardown")

@@ -6,6 +6,7 @@ return function(api)
     local ITEM="/TadpoleLink/DA_TC_Camera_Item.DA_TC_Camera_Item"
     local DESK="/TadpoleLink/BP_TC_Monitor.BP_TC_Monitor_C"
     local menu
+    local screen=api.view.screen
     local function getItem()
         local it=try(StaticFindObject,ITEM)
         if not valid(it) and type(LoadAsset)=="function" then it=try(LoadAsset,ITEM) end
@@ -47,14 +48,17 @@ return function(api)
     function M.dismiss()
         local old=menu
         menu=nil
-        if old and valid(old.root) then
+        if old and old.desk then
+            screen.release(old)
+        elseif old and valid(old.root) then
             try(function() old.root:SetVisibility(1) end)
             try(function() old.root:RemoveFromParent() end)
         end
     end
     local function present(m,heading,lines,hint,lifetime)
         M.dismiss()
-        m.root=api.view.card(m.pc,heading,lines,hint)
+        if m.desk then screen.show(m,heading,lines,hint)
+        else m.root=api.view.card(m.pc,heading,lines,hint) end
         menu=m
         -- Every callback checks ownership so an old timeout cannot close a new feed.
         local function wait()
@@ -64,9 +68,9 @@ return function(api)
                     if menu~=m then return end
                     lifetime=lifetime-1
                     local ok=try(function()
-                        return lifetime>0 and valid(m.root) and valid(m.root:GetParent())
-                            and valid(m.pc) and same(m.pc:GetWorld(),m.world)
-                            and (not m.desk or near(m.pc,m.world,m.desk,450))
+                        if lifetime<=0 or not valid(m.pc) or not same(m.pc:GetWorld(),m.world) then return false end
+                        if m.desk then return screen.attached(m) and near(m.pc,m.world,m.desk,450) end
+                        return valid(m.root) and valid(m.root:GetParent())
                     end)
                     if ok then wait() else M.dismiss() end
                 end)
@@ -74,14 +78,15 @@ return function(api)
         end
         wait()
     end
-    local function note(pc,world,msg,hint)
+    local function note(pc,world,msg,hint,desk)
         api.log(msg)
-        present({pc=pc,world=world},"TADPOLE MONITOR",{{text=msg}},hint or "Ctrl+M   Browse again",6)
+        present({pc=pc,world=world,desk=desk},"TADPOLE MONITOR",{{text=msg}},hint or "Ctrl+M   Browse again",6)
     end
     function M.lost(s)
         local pc,world=api.context()
-        if same(s.pc,pc) and same(s.world,world) then
-            note(pc,world,s.link.reason or "Feed disconnected.",("Peak distance   %d m"):format(s.link.maximum))
+        if same(s.pc,pc) and same(s.world,world) and try(near,pc,world,s.desk,450)
+            and try(screen.attached,s) then
+            note(pc,world,s.link.reason or "Feed disconnected.",("Peak distance   %d m"):format(s.link.maximum),s.desk)
         end
     end
     local function scan(pc,world)
@@ -129,7 +134,7 @@ return function(api)
         if old and old.rows then
             M.dismiss()
             if not same(pc,old.pc) or not same(world,old.world)
-                or not try(near,pc,world,old.desk,450) then return end
+                or not try(near,pc,world,old.desk,450) or not try(screen.attached,old) then return end
             if nextBoat then
                 return show(pc,world,old.desk,old.rows,old.selected%#old.rows+1)
             end
@@ -139,18 +144,26 @@ return function(api)
                 if e.id==chosen.id and same(e.boat,chosen.boat) then
                     e.index=chosen.index
                     local link={desk=old.desk,item=getItem(),distance=e.distance,maximum=e.distance}
-                    if not api.connect(pc,world,e,link) then note(pc,world,"Unable to open camera.") end
+                    if not api.connect(pc,world,e,link) then note(pc,world,"Unable to open camera.",nil,old.desk) end
                     return
                 end
             end
-            return note(pc,world,"Selected camera is no longer available.")
+            return note(pc,world,"Selected camera is no longer available.",nil,old.desk)
         end
         if nextBoat and not current then return end
         M.dismiss()
-        local desk=nearby(pc,world)
+        local desk
+        if current and current.link then
+            -- Returning from live view must not activate a nearer second desk.
+            desk=current.link.desk
+            if not same(current.pc,pc) or not same(current.world,world)
+                or not try(near,pc,world,desk,450) or not try(screen.attached,current) then return end
+        else
+            desk=nearby(pc,world)
+        end
         if not desk then return note(pc,world,"Stand beside a Tadpole Monitor.","Use the dedicated desk in Habitat Systems.") end
         local rows,why=scan(pc,world)
-        if #rows==0 then return note(pc,world,why,"Install a Tadpole Camera in an upgrade slot.") end
+        if #rows==0 then return note(pc,world,why,"Install a Tadpole Camera in an upgrade slot.",desk) end
         show(pc,world,desk,rows,1)
     end
     function M.check(s)
