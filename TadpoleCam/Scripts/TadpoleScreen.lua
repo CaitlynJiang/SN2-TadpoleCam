@@ -23,7 +23,10 @@ return function(valid,same)
                 pcall(function() label(w[k],nil) end)
             end
         end
-        if valid(s.display) then pcall(function() s.display:RequestRenderUpdate() end) end
+        if valid(s.display) then
+            pcall(function() s.display:SetVisibility(false,false) end)
+            pcall(function() s.display:SetComponentTickEnabled(false) end)
+        end
     end
     function M.show(s,heading,lines,hint)
         s.display=s.desk.TCDisplay
@@ -38,6 +41,7 @@ return function(valid,same)
             label(w.TCHeading,heading)
             label(w.TCHint,hint)
             for i=1,5 do label(w["TCRow"..i],lines[i] and lines[i].text) end
+            s.display:SetVisibility(true,false)
             s.display:RequestRenderUpdate()
         end)
         if not ok then M.release(s);error(err,0) end
@@ -51,7 +55,7 @@ return function(valid,same)
         if name and #name<=48 and not name:find("[%c]") then return name end
     end
     function M.heading(s)
-        local title=("TADPOLE %02d    %d m"):format(s.index,s.link.distance)
+        local title=("%s    %d m"):format(s.link.title,s.link.distance)
         local ok,name=pcall(pilot,s.boat)
         if ok and name and name~="" then title=title.."    "..name end
         return title

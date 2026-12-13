@@ -2,7 +2,7 @@
 -- No standing timers. The legacy console path remains available for diagnostics.
 local helpers=require("UEHelpers")
 local view=require("TadpoleCamView")
-local VERSION="v0.3.0-alpha"
+local VERSION="v0.3.1-alpha"
 local station
 local PREFIX="[TadpoleCam] "
 local PERIOD=100

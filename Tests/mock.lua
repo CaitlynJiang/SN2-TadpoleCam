@@ -83,7 +83,15 @@ function layout:GetViewportSize() return {X=1440,Y=810} end
 function layout:GetViewportScale() return 1 end
 local cdo=obj({bReplicates=false})
 local cameraItem=obj()
+local pings={}
+local system=obj({ActivePings={}})
+function system.ActivePings:ForEach(fn)
+    for i,p in ipairs(pings) do fn(i,{get=function() return p end}) end
+end
+local pingLib=obj({GetPingSystemComponent=function(_,w) assert(w==world);return system end})
+function FName(value) return value end
 function StaticFindObject(path)
+    if path=="/Script/UWEPingSystem.Default__UWEPingSystemStatics" then return pingLib end
     if path=="/TadpoleLink/DA_TC_Camera_Item.DA_TC_Camera_Item" then return cameraItem end
     if path=="/Script/Engine.Default__KismetRenderingLibrary" then return render end
     if path=="/Script/UMG.Default__WidgetLayoutLibrary" then return layout end
@@ -291,9 +299,15 @@ local function display()
         w[n].vis=1
         w:AddChildToCanvas(w[n])
     end
-    local c=obj({widget=w,updates=0})
+    local c=obj({widget=w,updates=0,visible=false,ticking=false})
     function c:GetWidget() return self.widget end
-    function c:RequestRenderUpdate() self.updates=self.updates+1 end
+    function c:SetVisibility(value,children) assert(children==false);self.visible=value end
+    function c:SetComponentTickEnabled(value) self.ticking=value end
+    function c:RequestRenderUpdate()
+        assert(self.visible)
+        self.ticking=true
+        self.updates=self.updates+1
+    end
     return c
 end
 local function desk(w,kind)
@@ -307,6 +321,12 @@ end
 function pc.pawn:GetDistanceTo(other) return other.cm or 9000 end
 local function ship(cm)
     local b=makeBoat()
+    b.UWEAbilitySystemComponent=obj()
+    function b.UWEAbilitySystemComponent:GetGameplayTagCount(tag)
+        assert(tag.TagName=="Vehicle.Tadpole.Docked")
+        if b.noTag then error("Tag unavailable") end
+        return b.docked and 1 or 0
+    end
     local inv=obj()
     function inv:HasAnyOfItemType(it)
         assert(it==cameraItem)
@@ -322,6 +342,7 @@ local function ship(cm)
 end
 local d,ordinary,wrongWorld=desk(),desk(world,"BP_Desk_C"),desk(obj())
 local function standby(desk)
+    assert(not desk.TCDisplay.visible and not desk.TCDisplay.ticking)
     for _,w in pairs(desk.TCDisplay.widget.children) do assert(w.vis==1 and not w.Brush.ResourceObject) end
 end
 local one,two,other=ship(15250),ship(62210),ship(800)
@@ -391,6 +412,45 @@ ordered[2].UpgradeInventoryComponent.equipped=false
 tick();assert(requests==before and aliveActors==0 and contains("removed"))
 advance(6);standby(d);noLeaks()
 ordered[2].UpgradeInventoryComponent.equipped=true
+local function guid(n) return {A=n,B=0,C=-2,D=3} end
+local function text(v) return {ToString=function() return v end} end
+local a,b=ordered[1],ordered[2]
+a.UpgradeInventoryComponent.equipped=true
+a.PingID=guid(11)
+b.PingID=guid(22)
+pings={{UniqueID=guid(22),OriginalName=text("Tadpole"),DisplayName=text("Kelp")},
+    {UniqueID=guid(11),OriginalName=text("Tadpole"),DisplayName=text("\u{6d77}\u{661f}")}}
+b.docked=true
+press()
+assert(d.TCDisplay.visible and contains("1 OF 1") and contains("\u{6d77}\u{661f}") and not contains("Kelp"))
+press();tick();assert(lastCap.hidden==a and contains("\u{6d77}\u{661f}"))
+a.docked=true
+advance(5);assert(aliveActors==0 and contains("disconnected"));advance(6);standby(d);noLeaks()
+press();assert(not contains("Install a Tadpole Camera") and not contains("1 OF"))
+advance(6);standby(d);noLeaks()
+a.docked=false;b.docked=false
+press();press("N");assert(contains("2 OF 2"))
+a.docked=true;tick();assert(contains("1 OF 1") and contains("Kelp"))
+b.docked=true;tick();assert(contains("no longer available"))
+advance(6);standby(d);noLeaks()
+a.docked=false;b.docked=false
+press();assert(contains("1 OF 2"))
+a.docked=true
+press();assert(contains("no longer available") and aliveActors==0);advance(6);standby(d);noLeaks()
+press();assert(contains("1 OF 1") and contains("Kelp"))
+press();b.docked=true;before=requests;tick();assert(requests==before and aliveActors==0)
+advance(6);standby(d);noLeaks()
+b.docked=false;b.noTag=true;b.PingID=nil
+pings[1].TrackingActor=b;pings[1].bShouldSave=true
+press();assert(contains("Kelp"));advance(40);standby(d);noLeaks()
+pings[3]={TrackingActor=b,bShouldSave=true,DisplayName=text("Wrong")}
+press();assert(not contains("Wrong") and not contains("Kelp") and contains("TADPOLE 02"))
+advance(40);standby(d);noLeaks()
+b.PingID=guid(22);pings[1].DisplayName=text("Tadpole")
+press();assert(contains("TADPOLE 02"));advance(40);standby(d);noLeaks()
+system.dead=true
+press();assert(contains("TADPOLE 02"));advance(40);standby(d);noLeaks()
+print("PASS | dock filter, revalidation, docking mid-feed, name match, ambiguous signal, unknown client state, screen power")
 desks={};failAt="slot";press();failAt=nil;noLeaks()
 print("PASS | world widget without HUD, stale widget, pilot, rebind, fault cleanup and disconnect")
 print("PASS | dedicated desk, previews, upgrade filter, stale selection, switching, >500m, module removal, distance, teardown")
