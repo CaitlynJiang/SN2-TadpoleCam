@@ -2,3 +2,8 @@
 *.lua text eol=lf
 *.md text eol=lf
 *.txt text eol=lf
+*.py text eol=lf
+*.json text eol=lf
+*.uplugin text eol=lf
+*.uasset binary
+*.png binary

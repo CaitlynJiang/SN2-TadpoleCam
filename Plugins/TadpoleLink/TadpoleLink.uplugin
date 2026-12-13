@@ -1,0 +1,13 @@
+{
+  "FileVersion": 3,
+  "Version": 2,
+  "VersionName": "0.2.0",
+  "FriendlyName": "Tadpole Link",
+  "Description": "Independent monitoring station and Tadpole camera upgrade",
+  "Category": "Modding",
+  "CanContainContent": true,
+  "EnabledByDefault": true,
+  "IsBetaVersion": true,
+  "Installed": false,
+  "RequiredOnRemote": true
+}

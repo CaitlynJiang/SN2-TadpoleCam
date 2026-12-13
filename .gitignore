@@ -10,10 +10,29 @@ UE4SS_ObjectDump*.txt
 *.ucas
 *.utoc
 *.uasset
+!/Plugins/TadpoleLink/Content/BP_TC_*.uasset
+!/Plugins/TadpoleLink/Content/DA_TC_*.uasset
+!/Plugins/TadpoleLink/Content/WBP_TadpoleMonitor.uasset
+!/Plugins/TadpoleLink/Content/T_TC_Monitor_*.uasset
 *.umap
 *.dll
 *.exe
 *.zip
+
+# Local ModKit and packaging output
+/Dist/
+/Saved/
+/Intermediate/
+/DerivedDataCache/
+/Binaries/
+/Input*/
+/RoundTrip*/
+/probe-registry.bin
+/tc_output.txt
+/stage.txt
+*.stdout
+__pycache__/
+*.pyc
 
 # Local environment
 .env

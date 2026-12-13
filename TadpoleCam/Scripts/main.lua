@@ -1,8 +1,9 @@
--- Tadpole Cam 0.1.1 | UE4SS console prototype, local viewer only.
--- Nothing runs until a command is used. All camera work is on the game thread.
+-- Tadpole Cam | local viewer. The desk and upgrade are content plugin assets.
+-- No standing timers. The legacy console path remains available for diagnostics.
 local helpers=require("UEHelpers")
 local view=require("TadpoleCamView")
-local VERSION="v0.1.1"
+local VERSION="v0.2.0-alpha"
+local station
 local PREFIX="[TadpoleCam] "
 local PERIOD=100
 local running,installed,choices=nil,nil,{}
@@ -130,6 +131,7 @@ local function pick(param)
     error("Signal lost. No automatic reassignment. Use tc_clear then tc_list.",0)
 end
 local function stop(why)
+    if station then station.dismiss() end
     local s=running
     running=nil -- invalidates callbacks, including ones already in the game-thread queue.
     if s then
@@ -137,7 +139,8 @@ local function stop(why)
         local warning=""
         if not ok then warning=" cleanup error"
         elseif issues~="" then warning=" cleanup: "..issues end
-        last=("%s; capture requests=%d%s"):format(why,s.frames,warning)
+        local stat=s.link and (" max=%dm"):format(s.link.maximum) or ""
+        last=("%s; capture requests=%d%s%s"):format(why,s.frames,stat,warning)
     elseif why~="off" then last=why end
     return "OFF | "..last
 end
@@ -159,21 +162,26 @@ local function schedule(s)
             if running~=s then return end
             local ok,err=pcall(function()
                 active(s)
+                if s.link and s.frames%5==0 then station.check(s) end
                 if not s.still then view.capture(s,sample(s.boat)) end
                 schedule(s)
             end)
-            if not ok then log(fail(s,err)) end
+            if not ok then
+                log(fail(s,err))
+                if s.link then try(station.lost,s) end
+            end
         end)
     end)
 end
-local function open(pc,world,boat,token,mode,level,bias)
+local function open(pc,world,boat,token,mode,level,bias,link)
     local pose=sample(boat)
+    if station then station.dismiss() end
     if running then
         local previous=stop("switching feed")
         if previous:find("cleanup",1,true) then return previous end
     end
     installed=token
-    local s={pc=pc,world=world,boat=boat,id=token.id,index=token.index,
+    local s={pc=pc,world=world,boat=boat,id=token.id,index=token.index,link=link,
         stage="starting",frames=0,still=mode=="still",raw=mode=="raw",light=level,ev=bias}
     running=s
     local ok,err=pcall(function()
@@ -187,13 +195,13 @@ local function open(pc,world,boat,token,mode,level,bias)
         if s.stage=="lighting" and not s.raw and level>0 and not why:find("cleanup",1,true) then
             light,ev=0,nil
             log(why)
-            return "Lighting unavailable, restored L0: "..open(pc,world,boat,token,mode,0,nil)
+            return "Lighting unavailable, restored L0: "..open(pc,world,boat,token,mode,0,nil,link)
         end
         return why
     end
     if not s.raw then light,ev=level,bias end
-    return ("#%d %s | %s | 512x288 | %s | tc_off to close"):format(token.index,mode,settings(s),
-        s.still and "one capture requested" or "up to 10 captures/s")
+    return ("#%d %s | %s | 512x288 | %s | %s to close"):format(token.index,mode,settings(s),
+        s.still and "one capture requested" or "up to 10 captures/s",link and "Ctrl+M" or "tc_off")
 end
 local function start(param,mode)
     local pc,world,boat,token=pick(param)
@@ -209,7 +217,7 @@ local function relight(level,bias)
     if not ok then return fail(s,err) end
     if not s.raw and s.light==level and s.ev==bias then return settings(s).." | unchanged" end
     -- Do not resolve the old list number again: tc_list can reorder while watching.
-    return open(s.pc,s.world,s.boat,installed,s.still and "still" or "live",level,bias)
+    return open(s.pc,s.world,s.boat,installed,s.still and "still" or "live",level,bias,s.link)
 end
 local function status()
     local s=running
@@ -287,10 +295,20 @@ command("tc_help",0,function()
         "tc_light 0/1/2 (legacy/history/GI) | tc_ev auto or -3..3\n"..
         "tc_mount [N] | tc_clear | tc_offset 270 35 | tc_pixel | local test only"
 end)
+station=require("TadpoleStation")({
+    valid=valid,same=same,try=try,key=key,log=log,context=context,listBoats=listBoats,
+    view=view,stop=stop,current=function() return running end,
+    connect=function(pc,world,entry,link)
+        local t={id=entry.id,world=key(world),index=entry.index}
+        log(open(pc,world,entry.boat,t,"live",light,ev,link))
+        return running~=nil and running.link==link
+    end
+})
 if type(RegisterLoadMapPreHook)=="function" then
     pcall(RegisterLoadMapPreHook,function()
+        station.dismiss()
         if running then log(stop("map change")) end
         installed=nil;choices={}
     end)
 end
-log(VERSION.." loaded. tc_on | tc_light 0/1/2 | tc_off | tc_help")
+log(VERSION.." loaded. Ctrl+M at a Tadpole Monitor | Ctrl+N next | tc_help diagnostics")

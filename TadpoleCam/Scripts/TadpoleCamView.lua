@@ -65,6 +65,45 @@ local function label(panel,tree,caption,x,y,w,size,c)
     add(panel,text,x,y,w,23,3)
     return text
 end
+-- Keep the menu independent of the camera. No RT allocation while selecting.
+function M.card(pc,heading,lines,hint)
+    local panel,tree=findCanvas(pc)
+    local root=widget(tree,"CanvasPanel")
+    local ok,err=pcall(function()
+        local width=392
+        local height=78+30*#lines
+        local bg=widget(tree,"Image")
+        bg:SetColorAndOpacity(color(0.005,0.025,0.049,0.97))
+        add(root,bg,0,0,width,height,0)
+        local strip=widget(tree,"Image")
+        strip:SetColorAndOpacity(color(0.06,0.88,0.84))
+        add(root,strip,0,0,4,35,1)
+        label(root,tree,heading,16,9,width-22,13,color(0.58,0.95,1))
+        for i,line in ipairs(lines) do
+            local y=39+30*(i-1)
+            if line.active then
+                local bgLine=widget(tree,"Image")
+                bgLine:SetColorAndOpacity(color(0.02,0.18,0.24,1))
+                add(root,bgLine,9,y-2,width-18,28,1)
+            end
+            label(root,tree,line.text,18,y,width-30,12,
+                line.active and color(0.26,1,0.82) or color(0.78,0.88,0.93))
+        end
+        label(root,tree,hint,16,height-29,width-24,11,color(0.48,0.73,0.83))
+        add(panel,root,-28,92,width,height,121,true)
+        assert(same(root:GetParent(),panel),"Menu not attached")
+    end)
+    if not ok then
+        pcall(function() root:RemoveFromParent() end)
+        error(err,0)
+    end
+    return root
+end
+function M.distance(s)
+    if valid(s.rangeText) then
+        s.rangeText:SetText(FText(("TADPOLE %02d    %d m"):format(s.index,s.link.distance)))
+    end
+end
 -- Change only the transient capture. Keep the source, render target format,
 -- main player camera, game scalability settings and update rate unchanged.
 -- 0 is the exact 0.1.0 capture path. 1 retains temporal history between
@@ -124,10 +163,11 @@ local function mount(s,panel,tree)
     pcall(function()
         local mode=s.raw and "RAW" or "L"..s.light
         if not s.raw and s.ev~=nil then mode=mode..(" %+.1f"):format(s.ev) end
-        label(root,tree,("TADPOLE %02d  %s"):format(s.index,mode),12,5,width-138,12,color(0.68,0.95,1))
+        local title=label(root,tree,("TADPOLE %02d  %s"):format(s.index,mode),12,5,width-138,12,color(0.68,0.95,1))
+        if s.link then s.rangeText=title; M.distance(s) end
         label(root,tree,s.still and "STILL" or "LIVE",width-124,6,55,11,
             s.still and color(1,0.60,0.12) or color(0.15,1,0.73))
-        label(root,tree,"tc_off",width-57,6,55,11,color(0.62,0.79,0.83))
+        label(root,tree,s.link and "Ctrl+M" or "tc_off",width-65,6,64,11,color(0.62,0.79,0.83))
     end)
     add(panel,root,-28,92,width+4,height+34,120,true)
     assert(same(root:GetParent(),panel),"HUD attachment failed")

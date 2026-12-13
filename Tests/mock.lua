@@ -4,6 +4,13 @@ local cmds,logLines,jobs,threads={},{},{},{}
 local failAt,loadMap,world,pcm,pc,tree,panel,boats
 local objects,requests,releaseCount,actorCount,aliveTargets,aliveActors=0,0,0,0,0,0
 local lastCam,lastTarget,lastRoot,lastCap
+local desks,hot={},{}
+Key={M="M",N="N"}
+ModifierKey={CONTROL="Ctrl"}
+function RegisterKeyBind(k,mods,f)
+    assert(not hot[k] and mods[1]=="Ctrl")
+    hot[k]=f
+end
 local function obj(t)
     t=t or {};objects=objects+1;t.id=objects
     function t:GetAddress() return self.id end
@@ -75,7 +82,9 @@ local layout=obj()
 function layout:GetViewportSize() return {X=1440,Y=810} end
 function layout:GetViewportScale() return 1 end
 local cdo=obj({bReplicates=false})
+local cameraItem=obj()
 function StaticFindObject(path)
+    if path=="/TadpoleLink/DA_TC_Camera_Item.DA_TC_Camera_Item" then return cameraItem end
     if path=="/Script/Engine.Default__KismetRenderingLibrary" then return render end
     if path=="/Script/UMG.Default__WidgetLayoutLibrary" then return layout end
     if path=="/Script/Engine.Default__SceneCapture2D" then return cdo end
@@ -134,6 +143,7 @@ local function makeWorld()
 end
 package.preload.UEHelpers=function() return {GetPlayerController=function() return pcm end} end
 function FindAllOf(c)
+    if c=="BP_TC_Monitor_C" then return desks end
     if c=="PlayerController" then return {pcm,pc} end
     if c=="WBP_HUDScreen_C" then return {tree.hud} end
     if c=="BP_Tadpole_C" or c=="SN2Tadpole" then return boats end
@@ -261,3 +271,79 @@ far.dying=true;assert(run("tc_light","2"):find("Tadpole no longer available"))
 noLeaks();assert(render.reads==1)
 print("PASS | light 0/1/2, EV, raw/still, 12 profile switches, guarded fallback and no retarget")
 print(("PASS | %d capture requests, %d camera spawns, %d RT releases, no outstanding jobs or objects"):format(requests,actorCount,releaseCount))
+
+-- Monitor, menu and inventory tests. All callbacks are deferred as in UE4SS.
+makeWorld();run("tc_clear")
+local function press(k) hot[k or "M"]();flush() end
+local function advance(n) for i=1,n do tick() end end
+local function contains(v)
+    for _,w in pairs(lastRoot.children) do
+        if w.text and w.text:find(v,1,true) then return true end
+    end
+    return false
+end
+local function desk(w,kind)
+    local d=obj({kind=kind or "BP_TC_Monitor_C",world=w or world,cm=150})
+    function d:GetWorld() return self.world end
+    function d:IsActorBeingDestroyed() return self.dying end
+    function d:GetActorEnableCollision() return not self.preview end
+    return d
+end
+function pc.pawn:GetDistanceTo(other) return other.cm or 9000 end
+local function ship(cm)
+    local b=makeBoat()
+    local inv=obj()
+    function inv:HasAnyOfItemType(it)
+        assert(it==cameraItem)
+        if not self.countOnly then return self.equipped==true end
+    end
+    function inv:GetItemCountByType(it)
+        assert(it==cameraItem)
+        return self.equipped and 1 or 0
+    end
+    b.UpgradeInventoryComponent=inv
+    b.cm=cm
+    return b
+end
+local d,ordinary,wrongWorld=desk(),desk(world,"BP_Desk_C"),desk(obj())
+local one,two,other=ship(15250),ship(62210),ship(800)
+one.UpgradeInventoryComponent.equipped=true
+two.UpgradeInventoryComponent.equipped=true
+two.UpgradeInventoryComponent.countOnly=true
+other.UpgradeInventoryComponent.otherVanillaItem=true
+boats={one,two,other}
+desks={ordinary,wrongWorld}
+press("N");noLeaks()
+press();assert(contains("Stand beside") and aliveActors==0);advance(6);noLeaks()
+desks={d}
+d.preview=true;press();assert(contains("Stand beside"));d.preview=false
+d.cm=330;press();assert(contains("Stand beside"));d.cm=190
+cameraItem.dead=true;press();assert(contains("item unavailable"));cameraItem.dead=nil
+boats={other};press();assert(contains("No equipped"));advance(6);noLeaks()
+boats={one,two,other};press()
+assert(contains("1 OF 2") and contains("153 m") and contains("622 m") and aliveActors==0)
+local ordered={one,two}
+table.sort(ordered,function(x,y) return tostring(x.id).."/"..x:GetFullName()<tostring(y.id).."/"..y:GetFullName() end)
+press("N");assert(contains("2 OF 2"))
+boats={ordered[1],other}
+press();assert(contains("no longer available") and aliveActors==0)
+boats={one,two,other}
+press();press("N");press()
+assert(lastCap.hidden==ordered[2] and aliveActors==1 and contains("Ctrl+M"))
+advance(6);assert(aliveActors==1 and #jobs==1)
+press("N");assert(aliveActors==0 and contains("1 OF 2"))
+press();assert(lastCap.hidden==ordered[1])
+ordered[1].cm=73700
+advance(5);assert(contains("737 m") and aliveActors==1)
+ordered[1].UpgradeInventoryComponent.equipped=false
+advance(5);assert(contains("removed") and contains("737 m") and aliveActors==0)
+advance(6);noLeaks()
+press();press();assert(lastCap.hidden==ordered[2] and aliveActors==1)
+d.cm=460;advance(5);assert(contains("out of reach"));advance(6);noLeaks()
+d.cm=140;press();press();d.dying=true;advance(5);assert(aliveActors==0);advance(6);noLeaks()
+d.dying=false;press();advance(40);noLeaks()
+press();press();press();noLeaks()
+press();loadMap();noLeaks()
+press();press();loadMap();noLeaks()
+failAt="slot";press();failAt=nil;noLeaks()
+print("PASS | dedicated desk, previews, upgrade filter, stale selection, switching, >500m, module removal, distance, teardown")
