@@ -1,0 +1,197 @@
+-- Run from the source package with lua Tests/mock.lua. Does not load the game.
+package.path="TadpoleCam/Scripts/?.lua;"..package.path
+local cmds,logLines,jobs,threads={},{},{},{}
+local failAt,loadMap,world,pcm,pc,tree,panel,boats
+local objects,requests,releaseCount,actorCount,aliveTargets,aliveActors=0,0,0,0,0,0
+local lastCam,lastTarget,lastRoot,lastCap
+local function obj(t)
+    t=t or {};objects=objects+1;t.id=objects
+    function t:GetAddress() return self.id end
+    function t:GetFullName() return (self.kind or "Obj").." /Game/Tests."..self.id end
+    function t:IsValid() return not self.dead end
+    function t:IsA(n) return self.kind and n:match("[^.]+$")==self.kind end
+    return t
+end
+local function vec(x,y,z) return {X=x,Y=y,Z=z} end
+local function makeBoat(w)
+    local b=obj({kind="SN2Tadpole",world=w or world,p=vec(100,200,300),
+        r={Pitch=0,Yaw=0,Roll=0},f=vec(1,0,0),u=vec(0,0,1),
+        CameraSocketName="ik_camera",Mesh={DoesSocketExist=function(_,n) return n=="ik_camera" end}})
+    function b:GetWorld() return self.world end
+    function b:IsActorBeingDestroyed() return self.dying or false end
+    function b:K2_GetActorLocation() return self.p end
+    function b:K2_GetActorRotation() return self.r end
+    function b:GetActorForwardVector() return self.f end
+    function b:GetActorUpVector() return self.u end
+    function b:IsPiloted() return self.pilot~=nil end
+    function b:GetPilot() return self.pilot end
+    return b
+end
+local function ui(kind)
+    local w=obj({kind=kind,children={},Font={},Brush={}})
+    function w:GetParent() return self.parent end
+    function w:SetVisibility(v) self.vis=v end
+    function w:RemoveFromParent()
+        if self.parent then self.parent.children[self.id]=nil end
+        self.parent=nil
+    end
+    function w:SetText(txt) self.text=txt end
+    function w:SetColorAndOpacity(c) self.tint=c end
+    function w:SetBrushResourceObject(rt)
+        if failAt~="image" then self.Brush.ResourceObject=rt end
+    end
+    function w:AddChildToCanvas(child)
+        local slot=obj();child.slot=slot
+        for _,k in ipairs({"Anchors","Position","Alignment","Size","ZOrder"}) do
+            slot["Set"..k]=function(self,v)
+                if failAt=="slot" and child==lastRoot then error("simulated slot failure") end
+                self[k]=v
+            end
+        end
+        if self==panel then lastRoot=child end
+        self.children[child.id]=child
+        child.parent=self
+        return slot
+    end
+    return w
+end
+local render=obj({reads=0})
+function render:ReadRenderTargetPixel(p,rt,x,y)
+    assert(p==pc and rt==lastTarget and x==256 and y==144)
+    self.reads=self.reads+1
+    return {R=7,G=19,B=88,A=255}
+end
+function render:CreateRenderTarget2D(p,w,h,fmt,clear,mips,uav)
+    assert(p==pc and w==512 and h==288 and clear.A==1 and not mips and not uav)
+    if failAt=="allocate" then return end
+    aliveTargets=aliveTargets+1
+    lastTarget=obj({fmt=fmt})
+    return lastTarget
+end
+function render:ReleaseRenderTarget2D(rt)
+    assert(not rt.done);rt.done=true;releaseCount=releaseCount+1;aliveTargets=aliveTargets-1
+end
+local layout=obj()
+function layout:GetViewportSize() return {X=1440,Y=810} end
+function layout:GetViewportScale() return 1 end
+local cdo=obj({bReplicates=false})
+function StaticFindObject(path)
+    if path=="/Script/Engine.Default__KismetRenderingLibrary" then return render end
+    if path=="/Script/UMG.Default__WidgetLayoutLibrary" then return layout end
+    if path=="/Script/Engine.Default__SceneCapture2D" then return cdo end
+    return obj({name=path:match("[^.]+$")})
+end
+function StaticConstructObject(cls,outer)
+    assert(outer==tree or outer==tree.hud)
+    return ui(cls.name)
+end
+local function makeWorld()
+    world=obj({kind="World"})
+    pc=obj({world=world,pawn=obj({GetDistanceTo=function() return 1450 end})})
+    function pc:IsLocalPlayerController() return true end
+    function pc:GetWorld() return self.world end
+    function pc:K2_GetPawn() return self.pawn end
+    pcm=obj({IsLocalPlayerController=function() return false end})
+    tree=obj();panel=ui("CanvasPanel");tree.RootWidget=panel
+    tree.hud=obj({WidgetTree=tree,IsVisible=function() return failAt~="hud" end,
+        GetOwningPlayer=function() return pc end})
+    function world:SpawnActor(cls,at,r)
+        assert(cls.name=="SceneCapture2D" and not cdo.bReplicates)
+        if failAt=="spawn" then return end
+        local cam=obj({world=self,at=at,rot=r,bReplicates=false})
+        local cap=obj({bCaptureEveryFrame=true,bCaptureOnMovement=true})
+        function cam:GetWorld() return self.world end
+        function cam:IsActorBeingDestroyed() return self.dead or false end
+        function cam:K2_SetActorLocationAndRotation(p,rotation,sweep,hit,tp)
+            assert(not sweep and tp and type(hit)=="table")
+            if failAt=="move" then return false end
+            self.at=p;self.rot=rotation;return true
+        end
+        function cam:K2_DestroyActor()
+            assert(not self.dead); self.dead=true;aliveActors=aliveActors-1
+        end
+        function cap:HideActorComponents(b,child) self.hidden=b end
+        function cap:CaptureScene()
+            assert(not cam.dead and not self.bCaptureEveryFrame and not self.bCaptureOnMovement)
+            assert(self.TextureTarget==lastTarget and not self.TextureTarget.done)
+            if failAt=="capture" then error("simulated capture error") end
+            requests=requests+1
+        end
+        if failAt~="component" then cam.CaptureComponent2D=cap end
+        actorCount=actorCount+1;aliveActors=aliveActors+1;lastCam=cam;lastCap=cap
+        return cam
+    end
+end
+package.preload.UEHelpers=function() return {GetPlayerController=function() return pcm end} end
+function FindAllOf(c)
+    if c=="PlayerController" then return {pcm,pc} end
+    if c=="WBP_HUDScreen_C" then return {tree.hud} end
+    if c=="BP_Tadpole_C" or c=="SN2Tadpole" then return boats end
+    error("unexpected lookup "..c)
+end
+function RegisterConsoleCommandHandler(k,f) assert(not cmds[k]);cmds[k]=f end
+function RegisterLoadMapPreHook(f) loadMap=f end
+function FText(v) return v end
+function ExecuteWithDelay(ms,f) assert(ms==100 or ms==500);jobs[#jobs+1]=f end
+function ExecuteInGameThread(f) threads[#threads+1]=f end
+local function post() local q=jobs;jobs={};for _,f in ipairs(q) do f() end end
+local function flush() local q=threads;threads={};for _,f in ipairs(q) do f() end end
+local function tick() post();flush() end
+local function run(k,...)
+    logLines={}
+    local ar={Log=function(_,s) logLines[#logLines+1]=s end}
+    assert(cmds[k](k,{...},ar)==true)
+    return table.concat(logLines,"\n")
+end
+local function noLeaks()
+    assert(aliveActors==0 and aliveTargets==0 and next(panel.children)==nil)
+    local prev=requests;tick();tick();assert(requests==prev and #jobs==0 and #threads==0)
+end
+makeWorld();boats={}
+dofile("TadpoleCam/Scripts/main.lua")
+assert(actorCount==0 and #jobs==0)
+assert(run("tc_on"):find("No local"));noLeaks()
+local a,b=makeBoat(),makeBoat()
+local cdoBoat=makeBoat()
+function cdoBoat:GetFullName() return "BP_Tadpole_C /Game/Default__BP_Tadpole_C" end
+boats={cdoBoat,makeBoat(obj()),a}
+assert(run("tc_mount"):find("socket=yes"));assert(actorCount==0)
+assert(run("tc_on"):find("live"));assert(requests==1 and lastRoot.vis==3)
+assert(lastCam.at.X==370 and lastCam.at.Y==200 and lastCam.at.Z==335)
+assert(lastCap.hidden==a and lastCap.CaptureSource==2 and lastTarget.fmt==2)
+a.p=vec(0,100,0);a.f=vec(0,1,0);a.r.Yaw=90;a.pilot=pc.pawn
+tick();assert(lastCam.at.Y==370 and lastCam.rot.Yaw==90)
+assert(run("tc_status"):find("pilot=occupied"))
+assert(render.reads==0 and run("tc_pixel"):find("7,19,88,255",1,true))
+assert(run("tc_offset","-1","0"):find("whole cm"))
+assert(run("tc_offset","100","0"):find("offset"));tick();assert(lastCam.at.Y==200)
+post();run("tc_off");flush();noLeaks();assert(lastRoot.vis==1)
+-- Changing order or dropping a boat must not silently retarget an old list index.
+run("tc_clear");boats={a,b}
+assert(run("tc_on"):find("Multiple"))
+assert(run("tc_list"):find("client: 2"))
+boats={b,a}
+assert(run("tc_on","1"):find("live"))
+local first=lastCap.hidden
+boats=first==a and {b} or {a}
+assert(run("tc_on","1"):find("Signal lost"))
+first.dying=true;tick();noLeaks()
+assert(run("tc_on"):find("Signal lost"));run("tc_clear")
+assert(run("tc_still"):find("one capture"))
+local n=requests;tick();tick();assert(requests==n)
+assert(run("tc_raw"):find("raw"));assert(lastCap.CaptureSource==1 and lastTarget.fmt==6)
+tick();assert(requests==n+2 and #jobs==1)
+loadMap();noLeaks()
+for i=1,10 do assert(run("tc_on"):find("live"));tick();run("tc_off");noLeaks() end
+for _,case in ipairs({"hud","allocate","spawn","component","image","slot","capture"}) do
+    failAt=case;assert(run("tc_on"):find("Failed at"),case);noLeaks()
+end
+failAt=nil;assert(run("tc_on"):find("live"));failAt="move";tick();noLeaks()
+failAt=nil;cdo.bReplicates=true;assert(run("tc_on"):find("replicated"));noLeaks()
+cdo.bReplicates=false
+tree.RootWidget=nil;tree.hud.WBP_Compass=ui("Compass");tree.hud.WBP_Compass.parent=panel
+assert(run("tc_on"):find("live"));lastRoot:RemoveFromParent();tick();noLeaks()
+assert(run("tc_on"):find("live"));pc.world=obj();tick();noLeaks()
+assert(run("tc_status"):find("OFF"))
+assert(run("tc_pixel"):find("Open a feed") and render.reads==1)
+print(("PASS | %d capture requests, %d camera spawns, %d RT releases, no outstanding jobs or objects"):format(requests,actorCount,releaseCount))
