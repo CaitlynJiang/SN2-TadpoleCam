@@ -2,7 +2,7 @@
 -- No standing timers. The legacy console path remains available for diagnostics.
 local helpers=require("UEHelpers")
 local view=require("TadpoleCamView")
-local VERSION="v0.3.2"
+local VERSION="v0.3.2-ui-test"
 local station
 local PREFIX="[TadpoleCam] "
 local defaults={interval=100}
@@ -263,7 +263,7 @@ local function relight(level,bias)
 end
 local function status()
     local s=running
-    local summary=VERSION.." | "..(installed and "mounted #"..installed.index or "unmounted").." | "..settings(s)
+    local summary=VERSION.." | "..(installed and "mounted #"..installed.index or "unmounted").." | "..settings(s).." | "..view.screen.brightness()
     if not s then return summary.." | OFF | "..last end
     local ok,err=pcall(active,s)
     if not ok then return fail(s,err) end
@@ -340,6 +340,15 @@ end
 control("tc_interval","interval",50,250,interval)
 control("tc_grain","grain",0,1,view.grain)
 control("tc_night_ev","nightEV",-3,3,view.night)
+command("tc_ui",2,function(args)
+    local usage="tc_ui auto | tc_ui 0.01..1 [REC 0.01..1]"
+    if not args[1] then return view.screen.brightness().." | "..usage end
+    if tostring(args[1]):lower()=="auto" and not args[2] then return view.screen.brightness("auto") end
+    local ui,rec=tonumber(args[1]),tonumber(args[2])
+    check(number(ui) and ui>=0.01 and ui<=1,usage)
+    check(not args[2] or (number(rec) and rec>=0.01 and rec<=1),usage)
+    return view.screen.brightness(ui,rec)
+end)
 command("tc_status",0,status)
 -- Explicit diagnostic only. Never perform a GPU readback in the refresh loop.
 command("tc_pixel",0,function()
@@ -365,6 +374,7 @@ command("tc_help",0,function()
     return "tc_on [N] | tc_off | tc_list | tc_status | tc_still [N] | tc_raw [N]\n"..
         "tc_light 0/1/2 (legacy/history/GI) | tc_ev auto or -3..3\n"..
         "tc_interval 50..250 ms | tc_grain 0..1 | tc_night_ev -3..3 | auto resets each\n"..
+        "tc_ui 0.01..1 [REC 0.01..1] | tc_ui 1 original | tc_ui auto dim\n"..
         "tc_mount [N] | tc_clear | tc_offset 270 35 | tc_pixel | local test only"
 end)
 station=require("TadpoleStation")({

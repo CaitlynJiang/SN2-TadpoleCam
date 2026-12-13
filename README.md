@@ -1,5 +1,7 @@
 # Tadpole Cam
 
+**Brightness experiment** · Apply both changed Lua scripts over 0.3.2. Use `tc_ui 0.1 0.03` for separate menu and REC brightness, `tc_ui auto` for dim defaults or `tc_ui 1` for original brightness.
+
 Watch a teammate's Tadpole from a camera on the bow in Subnautica 2.
 
 **Test build 0.3.2** · Windows · UE4SS 4.0.0
@@ -46,6 +48,7 @@ Use `auto` to reset interval, grain or night exposure. The diagnostic `tc_on` co
 
 ## To test
 
+- [ ] Compare the menu and REC at night. Check that the video stays equally bright.
 - [ ] Join late, then dock, undock, rename the boat and remove the camera.
 - [ ] Watch different boats on the same desk. Close one view and check the other.
 - [ ] Compare turns and creatures at 200 m and 500 m with the driver.

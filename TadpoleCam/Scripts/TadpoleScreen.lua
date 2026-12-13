@@ -4,6 +4,42 @@ return function(valid,same)
     local M={}
     local hidden,shown=1,3
     local blinkPeriod=3 -- seconds, independent of tc_interval
+    local defaultUI,defaultREC=0.06,0.025
+    local uiLevel,recLevel=defaultUI,defaultREC
+    local current
+    -- Tint the existing white brushes, not the whole component. The standby
+    -- image keeps its blue base color. The feed and blink alpha are untouched.
+    local function slate(rgb)
+        return {SpecifiedColor={R=rgb,G=rgb,B=rgb,A=1},ColorUseRule=0}
+    end
+    local function paint(w,name)
+        local target=w[name]
+        if not valid(target) then return end
+        if name=="TCStandby" or name=="TCLens" or name=="TCRec" or name=="TCRecordingLight" then
+            target:SetBrushTintColor(slate(name=="TCRec" and recLevel or uiLevel))
+        else
+            target:SetColorAndOpacity(slate(uiLevel))
+        end
+    end
+    local layers={"TCStandby","TCLens","TCRec","TCRecordingLight","TCHeading","TCHint",
+        "TCRow1","TCRow2","TCRow3","TCRow4","TCRow5"}
+    local function apply(w)
+        for _,name in ipairs(layers) do
+            local ok,err=pcall(paint,w,name)
+            if not ok then print("[TadpoleCam] Tint "..name.." | "..tostring(err).."\n") end
+        end
+    end
+    function M.brightness(ui,rec)
+        if ui~=nil then
+            if ui=="auto" then ui,rec=defaultUI,defaultREC end
+            uiLevel,recLevel=ui,rec or ui
+            if current and M.attached(current) then
+                apply(current.monitor)
+                current.display:RequestRenderUpdate()
+            end
+        end
+        return ("ui=%g rec=%g"):format(uiLevel,recLevel)
+    end
     local function label(w,value)
         if value then w:SetText(FText(value)) end
         w:SetVisibility(value and shown or hidden)
@@ -53,6 +89,7 @@ return function(valid,same)
         assert(math.abs(s.display:GetRedrawTime()-seconds)<0.00001,"Display interval rejected")
     end
     function M.release(s)
+        if current==s then current=nil end
         local w=s.monitor
         if valid(s.feed) then
             pcall(function() s.feed:SetVisibility(hidden) end)
@@ -86,6 +123,8 @@ return function(valid,same)
             label(w.TCHeading,heading)
             label(w.TCHint,hint)
             for i=1,5 do label(w["TCRow"..i],lines[i] and lines[i].text) end
+            current=s
+            apply(w)
             s.display:SetVisibility(true,false)
             s.display:RequestRenderUpdate()
         end)

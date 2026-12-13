@@ -45,6 +45,10 @@ local function ui(kind)
     end
     function w:SetText(txt) self.text=txt end
     function w:SetColorAndOpacity(c) self.tint=c end
+    function w:SetBrushTintColor(c)
+        assert(self.kind=="Image" and c.ColorUseRule==0 and c.SpecifiedColor.A==1)
+        self.brushTint=c.SpecifiedColor
+    end
     function w:SetBrushResourceObject(rt)
         if failAt~="image" then self.Brush.ResourceObject=rt end
     end
@@ -317,6 +321,7 @@ local function contains(v)
 end
 local function display(legacy)
     local w=ui("UserWidget")
+    w.TCStandby=ui("Image")
     for _,n in ipairs({"TCHeading","TCHint","TCFeed","TCRow1","TCRow2","TCRow3","TCRow4","TCRow5"}) do
         w[n]=ui(n=="TCFeed" and "Image" or "TextBlock")
         w[n].vis=1
@@ -380,6 +385,12 @@ local function ship(cm)
     return b
 end
 local d,ordinary,wrongWorld=desk(),desk(world,"BP_Desk_C"),desk(obj())
+assert(run("tc_ui"):find("ui=0.06 rec=0.025",1,true))
+assert(run("tc_ui","auto","0.1"):find("Error"))
+assert(run("tc_ui","0"):find("Error"))
+assert(run("tc_ui","0.4","bad"):find("Error"))
+assert(run("tc_ui","0.4","1.1"):find("Error"))
+assert(#jobs==0 and d.TCDisplay.updates==0)
 local function standby(desk)
     assert(not desk.TCDisplay.visible and not desk.TCDisplay.ticking)
     assert(desk.TCDisplay.redraw==0.1)
@@ -409,6 +420,14 @@ cameraItem.dead=true;press();assert(contains("item unavailable"));cameraItem.dea
 boats={other};press();assert(contains("No equipped"));advance(6);noLeaks()
 boats={one,two,other};press()
 assert(contains("1 OF 2") and contains("153 m") and contains("622 m") and aliveActors==0)
+do
+    local w=d.TCDisplay.widget
+    assert(w.TCStandby.brushTint.R==0.06 and w.TCRow1.tint.SpecifiedColor.B==0.06)
+    run("tc_ui","0.12","0.04")
+    assert(w.TCHeading.tint.SpecifiedColor.R==0.12 and w.TCRow2.tint.SpecifiedColor.A==1)
+    assert(w.TCRec.brushTint.R==0.04 and w.TCRec.vis==1)
+    assert(not w.TCFeed.brushTint and not w.TCFeed.tint)
+end
 local ordered={one,two}
 table.sort(ordered,function(x,y) return tostring(x.id).."/"..x:GetFullName()<tostring(y.id).."/"..y:GetFullName() end)
 press("N");assert(contains("2 OF 2"))
@@ -423,6 +442,23 @@ assert(lastCap.hidden==ordered[2] and aliveActors==1 and contains("Ctrl+M"))
 assert(next(panel.children)==nil and d.TCDisplay.widget.TCFeed.Brush.ResourceObject==lastTarget)
 assert(d.TCDisplay.widget.TCFeed.vis==3 and d.TCDisplay.updates>0)
 assert(d.TCDisplay.drawnOpacity==1)
+do
+    local w=d.TCDisplay.widget
+    local count,actors,prev,reads=requests,actorCount,lastTarget,render.reads
+    local updates=d.TCDisplay.updates
+    assert(w.TCRec.brushTint.G==0.04 and w.TCLens.brushTint.G==0.12)
+    assert(run("tc_ui","1"):find("ui=1 rec=1",1,true))
+    assert(w.TCStandby.brushTint.B==1 and w.TCHeading.tint.SpecifiedColor.G==1)
+    assert(w.TCRec.brushTint.G==1 and w.TCRecordingLight.brushTint.G==1)
+    run("tc_ui","auto")
+    assert(d.TCDisplay.updates==updates+2 and d.TCDisplay.drawnOpacity==1)
+    assert(w.TCHint.tint.SpecifiedColor.R==0.06 and w.TCRec.brushTint.R==0.025)
+    assert(w.TCRecordingLight.opacity==1 and w.TCRec.opacity==nil)
+    assert(requests==count and actorCount==actors and render.reads==reads)
+    assert(w.TCFeed.Brush.ResourceObject==prev and not w.TCFeed.brushTint and not w.TCFeed.tint)
+    assert(w.TCRec.Brush.ResourceObject=="TCRec" and w.TCRec.vis==3)
+    print("PASS | independent UI and REC, original tint, menu and live updates without capture, unchanged feed")
+end
 local start=gameplay.seconds
 local samples={{0.45,1},{0.50,0.5},{0.55,0},{1,0},{2,0},{2.9,0},{2.95,0.5},{3,1},{3.5,0.5},{5,0},{6.2,1}}
 for _,sample in ipairs(samples) do
